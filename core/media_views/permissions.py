@@ -1,52 +1,10 @@
 """
-Protected media download view.
-
-Private media files (submissions, exam uploads, lab files) must only be
-accessible to authenticated users with verified ownership or organization
-membership. This view enforces authentication and tenant/ownership checks
-before serving files from MEDIA_ROOT.
-
-In production with a properly configured nginx/caddy, set the X-Accel-Redirect
-header and serve files from an internal location (e.g. ``/internal_media/``).
-Set ``MEDIA_ACCEL_REDIRECT_URL`` to that internal prefix (e.g. ``/internal_media``).
-
-Access-control model
---------------------
-* Unauthenticated users are redirected to login for private paths.
-* Superusers and Django staff may access all private files.
-* For all other authenticated users access is verified by looking up the
-  owning model record in the database and checking that the requester is
-  either the file owner or has an active membership in the resource's
-  organization at an appropriate role level.
-* If ownership cannot be determined the request is **denied** (HTTP 403).
-
-Access-checker registry (``_ACCESS_CHECKERS``)
------------------------------------------------
-Each private path prefix maps to a dedicated checker callable with the
-signature ``(user, path: str) -> bool``.  Adding a new private prefix is a
-two-step operation:
-
-1. Register the path prefix in ``_PRIVATE_PREFIXES``.
-2. Register a checker under the **same** prefix key in ``_ACCESS_CHECKERS``.
-
-``_check_private_media_access`` iterates ``_ACCESS_CHECKERS`` in order and
-dispatches to the first matching checker.  Unknown private prefixes are denied
-by default.
+Access-control rules for protected media paths.
 """
 
 from __future__ import annotations
 
-import mimetypes
-import posixpath
-
-from django.conf import settings
-from django.core.exceptions import PermissionDenied, SuspiciousFileOperation
-from django.http import FileResponse, Http404, HttpResponse
-from django.utils._os import safe_join
-from django.views.decorators.http import require_GET
-
 # Paths that are considered public and do not require authentication.
-# These are served openly (blog images, course covers, etc.).
 _PUBLIC_PREFIXES: tuple[str, ...] = (
     "post_images/",
     "course_covers/",
@@ -63,8 +21,7 @@ _PRIVATE_PREFIXES: tuple[str, ...] = (
     "question_media/",
 )
 
-# Minimum role level considered "teacher-level" for access to sensitive files
-# (lab_assistant = 50, teacher = 60; using 50 to include lab assistants).
+# Minimum role level considered "teacher-level" for access to sensitive files.
 _TEACHER_MIN_LEVEL = 50
 
 
@@ -93,11 +50,11 @@ def _check_exam_upload_access(user, path: str) -> bool:
     try:
         from apps.exams.domain.attempts import ExamAnswerFile
 
-        af = ExamAnswerFile.objects.select_related(
+        answer_file = ExamAnswerFile.objects.select_related(
             "answer__attempt__user",
             "answer__attempt__exam__organization",
         ).get(file=path)
-        attempt = af.answer.attempt
+        attempt = answer_file.answer.attempt
         if attempt.user_id == user.id:
             return True
         org = attempt.exam.organization
@@ -139,13 +96,13 @@ def _check_project_submission_access(user, path: str) -> bool:
     try:
         from apps.projects.models import ProjectSubmission
 
-        sub = ProjectSubmission.objects.select_related(
+        submission = ProjectSubmission.objects.select_related(
             "student",
             "project__course__organization",
         ).get(file=path)
-        if sub.student_id == user.id:
+        if submission.student_id == user.id:
             return True
-        org = sub.project.course.organization
+        org = submission.project.course.organization
         return _user_has_org_membership(user, org, min_level=_TEACHER_MIN_LEVEL)
     except ProjectSubmission.DoesNotExist:
         return False
@@ -157,7 +114,7 @@ def _check_lab_file_access(user, path: str) -> bool:
 
     Handles four storage sub-paths:
     * ``labs/teacher_files/`` – teacher-level org membership only.
-    * ``labs/questions/``     – any member of the org (students may view).
+    * ``labs/questions/``     – any member of the org.
     * ``labs/submissions/``   – student owner or teacher-level org membership.
     * ``labs/answers/``       – student owner or teacher-level org membership.
     """
@@ -176,9 +133,8 @@ def _check_lab_file_access(user, path: str) -> bool:
         try:
             from apps.labs.models import LabQuestion
 
-            lq = LabQuestion.objects.select_related("block__lab__course__organization").get(attachment=path)
-            # Students who are members of the org may view question attachments.
-            return _user_has_org_membership(user, lq.block.lab.course.organization, min_level=0)
+            lab_question = LabQuestion.objects.select_related("block__lab__course__organization").get(attachment=path)
+            return _user_has_org_membership(user, lab_question.block.lab.course.organization, min_level=0)
         except LabQuestion.DoesNotExist:
             return False
 
@@ -186,13 +142,13 @@ def _check_lab_file_access(user, path: str) -> bool:
         try:
             from apps.labs.models import LabSubmission
 
-            sub = LabSubmission.objects.select_related(
+            submission = LabSubmission.objects.select_related(
                 "assignment__student",
                 "assignment__lab__course__organization",
             ).get(submission_file=path)
-            if sub.assignment.student_id == user.id:
+            if submission.assignment.student_id == user.id:
                 return True
-            org = sub.assignment.lab.course.organization
+            org = submission.assignment.lab.course.organization
             return _user_has_org_membership(user, org, min_level=_TEACHER_MIN_LEVEL)
         except LabSubmission.DoesNotExist:
             return False
@@ -201,17 +157,16 @@ def _check_lab_file_access(user, path: str) -> bool:
         try:
             from apps.labs.models import LabAnswer
 
-            ans = LabAnswer.objects.select_related(
+            answer = LabAnswer.objects.select_related(
                 "student",
                 "lab__course__organization",
             ).get(answer_file=path)
-            if ans.student_id == user.id:
+            if answer.student_id == user.id:
                 return True
-            return _user_has_org_membership(user, ans.lab.course.organization, min_level=_TEACHER_MIN_LEVEL)
+            return _user_has_org_membership(user, answer.lab.course.organization, min_level=_TEACHER_MIN_LEVEL)
         except LabAnswer.DoesNotExist:
             return False
 
-    # Unknown labs/ sub-path — deny
     return False
 
 
@@ -219,27 +174,18 @@ def _check_question_media_access(user, path: str) -> bool:
     """
     Verify access to ``question_media/`` files.
 
-    Question images and videos belong to an ``Exam`` that is scoped to an
-    ``Organization``.  Access is granted to any user who holds an **active
-    membership** in that organization (students, teachers, and admins alike).
-
-    Path format: ``question_media/exam_{exam_id}/q_{question_id}/{filename}``
-    The ``exam_{exam_id}`` segment is used to resolve the owning Exam and its
-    Organization; all other path segments are ignored for access purposes.
-
-    Returns ``False`` (deny) when:
-    * the path does not contain a recognisable ``exam_*`` segment, or
-    * the exam does not exist in the database, or
-    * the user has no active membership in the exam's organization.
+    Access is granted to any user who holds an active membership in the exam's
+    organization. Unknown or malformed paths are denied by default.
     """
     clean = path.lstrip("/")
-    # Expected format: question_media/exam_{exam_id}/...
     parts = clean.split("/")
     if len(parts) < 2:
         return False
-    exam_segment = parts[1]  # e.g. "exam_42"
+
+    exam_segment = parts[1]
     if not exam_segment.startswith("exam_"):
         return False
+
     exam_id_str = exam_segment[len("exam_") :]
     if not exam_id_str.isdigit():
         return False
@@ -275,18 +221,6 @@ def _check_avatar_access(user, path: str) -> bool:  # noqa: ARG001
     return True
 
 
-# ---------------------------------------------------------------------------
-# Access-checker registry
-# ---------------------------------------------------------------------------
-# Maps a private path prefix to the callable that decides whether *user* may
-# access a file under that prefix.  The dict is ordered (Python 3.7+) so the
-# iteration in ``_check_private_media_access`` is deterministic.
-#
-# To add a new private prefix:
-#   1. Add the prefix to ``_PRIVATE_PREFIXES`` above.
-#   2. Register a checker here under the same prefix key.
-# ---------------------------------------------------------------------------
-
 _ACCESS_CHECKERS: dict[str, object] = {
     "avatars/": _check_avatar_access,
     "exam_uploads/": _check_exam_upload_access,
@@ -303,77 +237,18 @@ def _check_private_media_access(request, path: str) -> bool:
     Return True if the requesting user is authorised to access the private
     media file at *path*.
 
-    Access is **denied by default** when the owning record cannot be found
-    in the database or the path prefix is not registered in ``_ACCESS_CHECKERS``.
-
-    Dispatches to the appropriate checker via the ``_ACCESS_CHECKERS`` registry
-    so that every private prefix has an explicit, auditable access rule.
+    Unknown private prefixes are denied by default.
     """
     user = request.user
     if not user.is_authenticated:
         return False
 
-    # Superusers and Django staff have unrestricted access to private files.
     if getattr(user, "is_superuser", False) or getattr(user, "is_staff", False):
         return True
 
     clean = path.lstrip("/")
-
     for prefix, checker in _ACCESS_CHECKERS.items():
         if clean.startswith(prefix):
             return checker(user, path)
 
-    # Unknown private path — deny by default.
     return False
-
-
-@require_GET
-def protected_media(request, path: str):
-    """
-    Serve a media file, requiring authentication and ownership/tenant checks
-    for private paths.
-
-    Supports X-Accel-Redirect for nginx: set ``MEDIA_ACCEL_REDIRECT_URL``
-    in settings to the internal location prefix (e.g. ``/internal_media``).
-    """
-    # Sanitize to prevent path traversal
-    try:
-        abs_path = safe_join(str(settings.MEDIA_ROOT), path)
-    except SuspiciousFileOperation:
-        raise Http404("Invalid media path.")
-
-    if _is_private(path):
-        if not request.user.is_authenticated:
-            from django.contrib.auth.views import redirect_to_login
-
-            return redirect_to_login(request.get_full_path())
-        if not _check_private_media_access(request, path):
-            raise PermissionDenied
-
-    # Support X-Accel-Redirect for production nginx setups
-    accel_url = (getattr(settings, "MEDIA_ACCEL_REDIRECT_URL", None) or "").rstrip("/")
-    if accel_url:
-        # Delegate file serving to nginx via internal redirect.
-        clean_path = posixpath.normpath(path).lstrip("/")
-        response = HttpResponse()
-        response["X-Accel-Redirect"] = f"{accel_url}/{clean_path}"
-        response["Content-Type"] = mimetypes.guess_type(path)[0] or "application/octet-stream"
-        response["X-Content-Type-Options"] = "nosniff"
-        if _is_private(path):
-            response["Cache-Control"] = "private, no-store"
-        return response
-
-    # Fall back to Django-based file serving (development / simple deployments)
-    import os
-
-    if not os.path.isfile(abs_path):
-        raise Http404("Media file not found.")
-
-    content_type = mimetypes.guess_type(abs_path)[0] or "application/octet-stream"
-    response = FileResponse(open(abs_path, "rb"), content_type=content_type)
-    response["X-Content-Type-Options"] = "nosniff"
-    if _is_private(path):
-        response["Cache-Control"] = "private, no-store"
-    else:
-        response["Cache-Control"] = "public, max-age=3600"
-    return response
