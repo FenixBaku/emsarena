@@ -1,12 +1,10 @@
-"""
-Custom Django AdminSite with enforced OTP verification for admin users.
-"""
+"""OTP-enforced admin authentication flows for the custom admin site."""
 
 from __future__ import annotations
 
 import logging
 
-from django.contrib import admin, messages
+from django.contrib import messages
 from django.contrib.auth.decorators import login_not_required
 from django.contrib.auth.views import redirect_to_login
 from django.http import HttpResponseNotAllowed
@@ -40,10 +38,8 @@ from core.utils import get_auth_otp_expiry_minutes
 logger = logging.getLogger(__name__)
 
 
-class EMSArenaAdminSite(admin.AdminSite):
-    site_header = "EMS Arena Administration"
-    site_title = "EMS Arena Admin"
-    index_title = "Platform administration"
+class AdminOTPSiteMixin:
+    """Add OTP-protected authentication flows to a Django ``AdminSite``."""
 
     def get_urls(self):
         urls = super().get_urls()
@@ -62,7 +58,6 @@ class EMSArenaAdminSite(admin.AdminSite):
     @method_decorator(never_cache)
     @method_decorator(login_not_required)
     def login(self, request, extra_context=None):
-        user = getattr(request, "user", None)
         if admin_2fa_pending_for_request(request):
             request.current_app = self.name
             return redirect(reverse("admin:verify-otp", current_app=self.name))
