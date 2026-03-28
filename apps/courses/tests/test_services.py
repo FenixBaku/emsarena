@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 
 from apps.courses import services
-from apps.courses.models import Course, CourseMembership
+from apps.courses.models import Course, CourseMembership, CourseResource
 from apps.exams.models import StudentGroup
 from apps.organizations.models import Membership, Organization
 from core.constants import OrganizationType
@@ -189,6 +189,95 @@ class CourseQueryServicesTest(TestCase):
 
         other_user = User.objects.create_user(username="other", email="other@example.com", password="pass123")
         self.assertFalse(services.is_user_enrolled_in_course(self.course, other_user))
+
+
+class CourseManagementServicesTest(TestCase):
+    """Test course lifecycle service functions."""
+
+    def setUp(self):
+        self.teacher = User.objects.create_user(username="teacher", email="teacher@example.com", password="pass123")
+        self.org = Organization.objects.create(
+            name="Course Management Org",
+            org_type=OrganizationType.SCHOOL,
+            owner=self.teacher,
+            status="active",
+            is_active=True,
+        )
+        self.course = Course.objects.create(
+            title="Draft Course",
+            owner=self.teacher,
+            status="draft",
+            organization=self.org,
+        )
+
+    def test_update_course_status(self):
+        """Updating course status persists the new lifecycle state."""
+        updated = services.update_course_status(self.course, "published")
+
+        self.course.refresh_from_db()
+        self.assertEqual(updated.status, "published")
+        self.assertEqual(self.course.status, "published")
+
+    def test_publish_course(self):
+        """Publishing delegates to the shared status-management service."""
+        services.publish_course(self.course)
+
+        self.course.refresh_from_db()
+        self.assertEqual(self.course.status, "published")
+
+    def test_archive_course(self):
+        """Archiving delegates to the shared status-management service."""
+        services.archive_course(self.course)
+
+        self.course.refresh_from_db()
+        self.assertEqual(self.course.status, "archived")
+
+
+class CourseMaterialsServicesTest(TestCase):
+    """Test course materials service functions."""
+
+    def setUp(self):
+        self.teacher = User.objects.create_user(username="teacher", email="teacher@example.com", password="pass123")
+        self.org = Organization.objects.create(
+            name="Materials Test Org",
+            org_type=OrganizationType.SCHOOL,
+            owner=self.teacher,
+            status="active",
+            is_active=True,
+        )
+        self.course = Course.objects.create(
+            title="Materials Course",
+            owner=self.teacher,
+            status="published",
+            organization=self.org,
+        )
+
+    def test_create_course_resource(self):
+        """Creating a resource binds it to the course before persisting."""
+        resource = CourseResource(
+            title="Syllabus",
+            resource_type="link",
+            url="https://example.com/syllabus",
+        )
+
+        saved_resource = services.create_course_resource(resource, self.course)
+
+        self.assertIsNotNone(saved_resource.pk)
+        self.assertEqual(saved_resource.course, self.course)
+
+    def test_delete_course_resource(self):
+        """Deleting a resource returns its title for UI messaging."""
+        resource = CourseResource.objects.create(
+            course=self.course,
+            title="Lesson Plan",
+            resource_type="link",
+            url="https://example.com/lesson-plan",
+        )
+
+        deleted_title = services.delete_course_resource(resource)
+
+        self.assertEqual(deleted_title, "Lesson Plan")
+        self.assertFalse(CourseResource.objects.filter(pk=resource.pk).exists())
 
 
 class CourseTenantOrganizationTest(TestCase):

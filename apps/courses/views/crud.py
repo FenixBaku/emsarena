@@ -24,6 +24,7 @@ from django.views.generic import CreateView, ListView, UpdateView, View
 
 from apps.courses.forms import CourseForm
 from apps.courses.models.course import Course
+from apps.courses.services import update_course_status as update_course_status_service
 from apps.organizations.models import Organization
 from core.helpers import _safe_same_origin_redirect_path
 from core.permissions import is_superadmin_user
@@ -223,8 +224,7 @@ def update_course_status(request, course_id):
     if normalized_status is None:
         messages.error(request, pgettext("courses.view.message", "invalid_course_status"))
     else:
-        course.status = normalized_status
-        course.save(update_fields=["status", "updated_at"])
+        update_course_status_service(course, normalized_status)
         messages.success(
             request,
             pgettext("courses.view.message", "course_status_updated").format(status=course.get_status_display()),

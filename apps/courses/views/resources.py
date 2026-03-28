@@ -17,6 +17,7 @@ from django.views.generic import CreateView, View
 
 from apps.courses.forms import CourseResourceForm
 from apps.courses.models.material import CourseResource
+from apps.courses.services import create_course_resource, delete_course_resource
 
 from ._helpers import IsCourseOwnerMixin, _get_owner_course_or_404
 
@@ -36,9 +37,8 @@ class AddResourceView(IsCourseOwnerMixin, CreateView):
         return super().dispatch(request, *args, **kwargs)
 
     def form_valid(self, form):
-        form.instance.course = self.course
-        response = super().form_valid(form)
-        success_message = pgettext("courses.view.message", "resource_added").format(title=form.instance.title)
+        self.object = create_course_resource(form.save(commit=False), self.course)
+        success_message = pgettext("courses.view.message", "resource_added").format(title=self.object.title)
 
         if self.request.headers.get("x-requested-with") == "XMLHttpRequest":
             return JsonResponse(
@@ -46,15 +46,15 @@ class AddResourceView(IsCourseOwnerMixin, CreateView):
                     "success": True,
                     "message": success_message,
                     "resource": {
-                        "id": form.instance.id,
-                        "title": form.instance.title,
-                        "type": form.instance.get_resource_type_display(),
+                        "id": self.object.id,
+                        "title": self.object.title,
+                        "type": self.object.get_resource_type_display(),
                     },
                 }
             )
 
         messages.success(self.request, success_message)
-        return response
+        return redirect(self.get_success_url())
 
     def get_success_url(self):
         return reverse_lazy("courses:course_dashboard", args=[self.course.id])
@@ -75,8 +75,7 @@ class DeleteResourceView(IsCourseOwnerMixin, View):
         course = _get_owner_course_or_404(request, course_id)
         resource = get_object_or_404(CourseResource, id=resource_id, course=course)
 
-        resource_title = resource.title
-        resource.delete()
+        resource_title = delete_course_resource(resource)
 
         messages.success(
             request,

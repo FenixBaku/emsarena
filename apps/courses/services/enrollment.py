@@ -1,18 +1,11 @@
-"""
-Business logic layer for courses app.
-This module contains service functions that encapsulate business operations.
-"""
+"""Enrollment, roster, and enrollment-query services for courses."""
 
 from django.db import transaction
 from django.db.models import Q
 
 from apps.exams.models import StudentGroup
 
-from .models.enrollment import CourseMembership
-
-# ════════════════════════════════════════════════════════════════════════════
-# Course Enrollment Services
-# ════════════════════════════════════════════════════════════════════════════
+from ..models.enrollment import CourseMembership
 
 
 @transaction.atomic
@@ -40,7 +33,7 @@ def enroll_user_in_course(course, user, role="student", group_name=""):
 
     if not created and role == "student":
         membership.group_name = group_name
-        membership.save()
+        membership.save(update_fields=["group_name"])
 
     return membership
 
@@ -63,11 +56,6 @@ def remove_user_from_course(course, user):
     ).delete()
 
     return deleted_count > 0
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# Roster Management Services
-# ════════════════════════════════════════════════════════════════════════════
 
 
 @transaction.atomic
@@ -94,8 +82,13 @@ def add_students_from_group_to_course(course, student_group, group_name=""):
     if not student_ids:
         return 0, 0
 
-    # Single query: fetch all existing memberships for these students.
-    existing_by_user = {m.user_id: m for m in CourseMembership.objects.filter(course=course, user_id__in=student_ids)}
+    existing_by_user = {
+        membership.user_id: membership
+        for membership in CourseMembership.objects.filter(
+            course=course,
+            user_id__in=student_ids,
+        )
+    }
 
     new_memberships = []
     to_update = []
@@ -116,16 +109,9 @@ def add_students_from_group_to_course(course, student_group, group_name=""):
                 )
             )
 
-    # Single INSERT for all new members.
-    # ignore_conflicts=True guards against the TOCTOU race: two concurrent
-    # requests can both read "no membership" and then race to insert the same
-    # row.  The atomic transaction prevents phantom reads under SERIALIZABLE
-    # isolation, but PostgreSQL defaults to READ COMMITTED, so the defensive
-    # ignore is necessary for safety.
     if new_memberships:
         CourseMembership.objects.bulk_create(new_memberships, ignore_conflicts=True)
 
-    # Single UPDATE for existing members whose group name changed.
     if to_update:
         CourseMembership.objects.bulk_update(to_update, ["group_name"])
 
@@ -155,7 +141,6 @@ def bulk_add_members_to_course(course, user_ids, role="student", group_name=""):
     if not user_ids:
         return 0, 0
 
-    # Single query: find which users are already members.
     existing_user_ids = set(
         CourseMembership.objects.filter(course=course, user_id__in=user_ids).values_list("user_id", flat=True)
     )
@@ -163,20 +148,14 @@ def bulk_add_members_to_course(course, user_ids, role="student", group_name=""):
     new_memberships = [
         CourseMembership(
             course=course,
-            user_id=uid,
+            user_id=user_id,
             role=role,
             group_name=group_name if role == "student" else "",
         )
-        for uid in user_ids
-        if uid not in existing_user_ids
+        for user_id in user_ids
+        if user_id not in existing_user_ids
     ]
 
-    # Single INSERT for all new members.
-    # ignore_conflicts=True guards against the TOCTOU race: two concurrent
-    # requests can both read "no membership" and then race to insert the same
-    # row.  The atomic transaction prevents phantom reads under SERIALIZABLE
-    # isolation, but PostgreSQL defaults to READ COMMITTED, so the defensive
-    # ignore is necessary for safety.
     if new_memberships:
         CourseMembership.objects.bulk_create(new_memberships, ignore_conflicts=True)
 
@@ -188,7 +167,7 @@ def bulk_add_members_to_course(course, user_ids, role="student", group_name=""):
 @transaction.atomic
 def remove_group_from_course(course, group_name):
     """
-    Remove all members of a group from a course.
+    Remove all student members in a named group from a course.
 
     Args:
         course: Course instance
@@ -225,16 +204,12 @@ def update_member_group(course, user, new_group_name):
             user=user,
             role="student",
         )
-        membership.group_name = new_group_name
-        membership.save()
-        return membership
     except CourseMembership.DoesNotExist:
         return None
 
-
-# ════════════════════════════════════════════════════════════════════════════
-# Course Query Services
-# ════════════════════════════════════════════════════════════════════════════
+    membership.group_name = new_group_name
+    membership.save(update_fields=["group_name"])
+    return membership
 
 
 def get_course_members(course, role=None):
@@ -248,12 +223,12 @@ def get_course_members(course, role=None):
     Returns:
         QuerySet: CourseMembership queryset
     """
-    qs = course.memberships.select_related("user", "user__profile")
+    queryset = course.memberships.select_related("user", "user__profile")
 
     if role:
-        qs = qs.filter(role=role)
+        queryset = queryset.filter(role=role)
 
-    return qs.order_by("joined_at")
+    return queryset.order_by("joined_at")
 
 
 def get_course_groups(course):
@@ -288,12 +263,12 @@ def get_available_student_groups(organization, teacher):
     Returns:
         QuerySet: StudentGroup queryset
     """
-    qs = StudentGroup.objects.filter(Q(teacher=teacher) | Q(teachers=teacher)).distinct()
+    queryset = StudentGroup.objects.filter(Q(teacher=teacher) | Q(teachers=teacher)).distinct()
 
     if organization is not None:
-        qs = qs.filter(organization=organization)
+        queryset = queryset.filter(organization=organization)
 
-    return qs.order_by("name")
+    return queryset.order_by("name")
 
 
 def is_user_enrolled_in_course(course, user):
@@ -311,50 +286,3 @@ def is_user_enrolled_in_course(course, user):
         course=course,
         user=user,
     ).exists()
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# Course Status Management Services
-# ════════════════════════════════════════════════════════════════════════════
-
-
-def update_course_status(course, new_status):
-    """
-    Update course status.
-
-    Args:
-        course: Course instance
-        new_status: New status value
-
-    Returns:
-        Course: Updated course
-    """
-    course.status = new_status
-    course.save()
-    return course
-
-
-def publish_course(course):
-    """
-    Publish a course.
-
-    Args:
-        course: Course instance
-
-    Returns:
-        Course: Updated course
-    """
-    return update_course_status(course, "published")
-
-
-def archive_course(course):
-    """
-    Archive a course.
-
-    Args:
-        course: Course instance
-
-    Returns:
-        Course: Updated course
-    """
-    return update_course_status(course, "archived")
