@@ -13,64 +13,8 @@ from django.utils.translation import pgettext
 from apps.exams.models import ExamQuestion, ExamQuestionOption
 from apps.live_exam.domain.session import build_question_phase_times, get_active_question
 from apps.live_exam.models import LiveAnswer, LivePlayer, LiveSession
-from apps.live_exam.serializers import serialize_player_question_result
 
-
-def score_multi_fraction(chosen_ids: list[int], correct_ids: list[int], *, mode: str = "strict") -> float:
-    chosen = set(int(value) for value in (chosen_ids or []))
-    correct = set(int(value) for value in (correct_ids or []))
-    if not correct:
-        return 0.0
-
-    picked_correct = len(chosen & correct)
-    picked_wrong = len(chosen - correct)
-    correct_total = len(correct)
-
-    if mode == "strict":
-        if picked_wrong > 0:
-            return 0.0
-        return 1.0 if picked_correct == correct_total else 0.0
-
-    return max(0.0, (picked_correct - picked_wrong) / float(correct_total))
-
-
-def calculate_answer_score(
-    *,
-    option_ids: list[int],
-    correct_ids: list[int],
-    base_points: int,
-    answer_ms: int,
-    total_ms: int,
-) -> dict[str, Any]:
-    selected_set = set(int(value) for value in option_ids)
-    correct_set = set(int(value) for value in correct_ids)
-
-    picked_correct = len(selected_set & correct_set)
-    picked_wrong = len(selected_set - correct_set)
-    correct_total = len(correct_set)
-    fraction = min(1.0, max(0.0, score_multi_fraction(option_ids, correct_ids, mode="partial")))
-    is_perfect = selected_set == correct_set
-
-    bonus = 0
-    bounded_answer_ms = int(answer_ms or 0)
-    if total_ms > 0:
-        bounded_answer_ms = max(0, min(bounded_answer_ms, total_ms))
-        remaining = total_ms - bounded_answer_ms
-        bonus = int((remaining / total_ms) * 500)
-
-    awarded_points = int((int(base_points) + bonus) * fraction)
-
-    return {
-        "is_correct": is_perfect,
-        "fraction": round(float(fraction), 4),
-        "picked_correct": picked_correct,
-        "picked_wrong": picked_wrong,
-        "correct_total": correct_total,
-        "awarded_points": awarded_points,
-        "base": int(base_points),
-        "bonus": bonus,
-        "answer_ms": bounded_answer_ms,
-    }
+from .calculator import calculate_answer_score, score_multi_fraction
 
 
 def get_answer_progress(*, pin: str, question_id: int) -> dict[str, int]:
@@ -79,12 +23,17 @@ def get_answer_progress(*, pin: str, question_id: int) -> dict[str, int]:
     answered_count = (
         LiveAnswer.objects.filter(session=session, question_id=question_id).values("player_id").distinct().count()
     )
-
     return {
         "question_id": question_id,
         "answered_count": answered_count,
         "total_players": total_players,
     }
+
+
+def _serialize_player_question_result(session: LiveSession, question_id: int, player_id: int | None) -> dict[str, Any]:
+    from apps.live_exam.serializers import serialize_player_question_result
+
+    return serialize_player_question_result(session, question_id, player_id) or {}
 
 
 def _save_answer_and_score_impl(
@@ -125,7 +74,7 @@ def _save_answer_and_score_impl(
                 question_id=question_id,
             ).first()
             if existing_answer_obj is not None:
-                existing_answer = serialize_player_question_result(session, question_id, player.id) or {}
+                existing_answer = _serialize_player_question_result(session, question_id, player.id)
                 return (
                     True,
                     {
@@ -208,7 +157,7 @@ def _save_answer_and_score_impl(
     except LivePlayer.DoesNotExist:
         return False, pgettext("live_exam.consumer.error", "player_not_found"), None, False
 
-    personal_result = serialize_player_question_result(session, question_id, player.id) or {}
+    personal_result = _serialize_player_question_result(session, question_id, player.id)
 
     return (
         True,
@@ -290,3 +239,11 @@ def save_answer_and_score(
         answer_ms=int(answer_ms or 0),
     )
     return ok, result
+
+
+__all__ = [
+    "calculate_answer_score",
+    "get_answer_progress",
+    "save_answer_and_score",
+    "score_multi_fraction",
+]

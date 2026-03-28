@@ -24,6 +24,14 @@ from apps.live_exam.domain.session import (
     safe_int,
 )
 from apps.live_exam.models import LiveAnswer, LivePlayer, LiveSession
+from apps.live_exam.scoring.ranking import (
+    ANSWER_SPEED_ORDERING,
+    TOP_PLAYER_BEFORE_QUESTION_ORDERING,
+    TOP_PLAYER_ORDERING,
+    build_speed_rank_lookup,
+    find_answer_rank,
+    sort_question_results,
+)
 from apps.live_exam.session_settings import get_session_settings
 
 
@@ -41,7 +49,7 @@ def serialize_players(session: LiveSession, limit: int = 200) -> list[dict[str, 
 
 
 def serialize_top(session: LiveSession, limit: int = 10) -> list[dict[str, Any]]:
-    players = session.players.order_by("-score", "created_at").values(
+    players = session.players.order_by(*TOP_PLAYER_ORDERING).values(
         "id",
         "nickname",
         "avatar_key",
@@ -86,9 +94,8 @@ def serialize_top_before_question(session: LiveSession, question_id: int, limit:
                 output_field=IntegerField(),
             ),
         )
-        # Tiebreaker: ascending `id` is the player's primary key, equivalent
-        # to the original `player_id` tiebreaker in the Python sort.
-        .order_by("-score_before", "created_at", "id").values(
+        # Tiebreakers are kept identical to the previous implementation.
+        .order_by(*TOP_PLAYER_BEFORE_QUESTION_ORDERING).values(
             "id", "nickname", "avatar_key", "accessory_key", "score_before"
         )[:limit]
     )
@@ -142,16 +149,12 @@ def serialize_question_results(session: LiveSession, question_id: int, limit: in
     all_answers = list(
         LiveAnswer.objects.filter(session=session, question_id=question_id)
         .select_related("player")
-        .order_by("answer_ms", "created_at", "id")
+        .order_by(*ANSWER_SPEED_ORDERING)
     )
-    # Compute speed rank in Python — avoids a second DB round-trip.
-    speed_rank_lookup = {answer.id: index + 1 for index, answer in enumerate(all_answers)}
+    speed_rank_lookup = build_speed_rank_lookup(all_answers)
 
     # Sort for display: highest points first, then fastest answer.
-    sorted_answers = sorted(
-        all_answers,
-        key=lambda a: (-safe_int(a.awarded_points, 0), safe_int(a.answer_ms, 0), a.created_at, a.id),
-    )[:limit]
+    sorted_answers = sort_question_results(all_answers, limit=limit)
 
     results: list[dict[str, Any]] = []
     for answer in sorted_answers:
@@ -180,7 +183,7 @@ def serialize_player_question_result(
     answers = list(
         LiveAnswer.objects.filter(session=session, question_id=question_id)
         .select_related("player")
-        .order_by("answer_ms", "created_at", "id")
+        .order_by(*ANSWER_SPEED_ORDERING)
     )
     if not answers:
         return None
@@ -189,11 +192,7 @@ def serialize_player_question_result(
     if answer is None:
         return None
 
-    answer_rank = 1
-    for index, item in enumerate(answers, start=1):
-        if item.id == answer.id:
-            answer_rank = index
-            break
+    answer_rank = find_answer_rank(answers, answer) or 1
 
     choice_ids = list(answer.choice_ids or [])
     if not choice_ids and answer.choice_id is not None:

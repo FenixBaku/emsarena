@@ -18,8 +18,14 @@ from apps.accounts.models import ProfileRole
 from apps.exams.models import Exam, ExamQuestion, ExamQuestionOption
 from apps.live_exam.constants import PLAYER_GET_READY_SECONDS, PLAYER_QUESTION_INTRO_SECONDS
 from apps.live_exam.models import LiveAnswer, LivePlayer, LiveSession
-from apps.live_exam.scoring import save_answer_and_score
-from apps.live_exam.serializers import build_options, serialize_question
+from apps.live_exam.scoring import calculate_answer_score, save_answer_and_score
+from apps.live_exam.serializers import (
+    build_options,
+    serialize_player_question_result,
+    serialize_question,
+    serialize_question_results,
+    serialize_top_before_question,
+)
 from apps.live_exam.transport import build_player_reveal_payload, build_reveal_payload
 from apps.organizations.models import Organization
 from core.constants import OrganizationType
@@ -384,6 +390,203 @@ class LiveExamLockedSessionTest(TestCase):
         )
         self.assertIn(response.status_code, [200, 201])
         self.assertTrue(response.json()["ok"])
+
+
+class LiveExamScoreCalculationRegressionTest(TestCase):
+    """Regression tests for the exact live-exam score math."""
+
+    def test_calculate_answer_score_keeps_perfect_fast_answer_bonus(self):
+        result = calculate_answer_score(
+            option_ids=[1, 2],
+            correct_ids=[1, 2],
+            base_points=1000,
+            answer_ms=2500,
+            total_ms=10000,
+        )
+
+        self.assertEqual(
+            result,
+            {
+                "is_correct": True,
+                "fraction": 1.0,
+                "picked_correct": 2,
+                "picked_wrong": 0,
+                "correct_total": 2,
+                "awarded_points": 1375,
+                "base": 1000,
+                "bonus": 375,
+                "answer_ms": 2500,
+            },
+        )
+
+    def test_calculate_answer_score_clamps_elapsed_time_and_partial_penalty(self):
+        result = calculate_answer_score(
+            option_ids=[1, 3],
+            correct_ids=[1, 2],
+            base_points=1000,
+            answer_ms=25000,
+            total_ms=10000,
+        )
+
+        self.assertEqual(
+            result,
+            {
+                "is_correct": False,
+                "fraction": 0.0,
+                "picked_correct": 1,
+                "picked_wrong": 1,
+                "correct_total": 2,
+                "awarded_points": 0,
+                "base": 1000,
+                "bonus": 0,
+                "answer_ms": 10000,
+            },
+        )
+
+
+class LiveExamRankingRegressionTest(TestCase):
+    """Regression tests for reveal ranking and leaderboard ordering."""
+
+    def setUp(self):
+        self.teacher = User.objects.create_user("rank_teacher", "rank@example.com", "StrongPass123!")
+        self.teacher.profile.role = ProfileRole.TEACHER
+        self.teacher.profile.save(update_fields=["role", "updated_at"])
+
+        self.org = Organization.objects.create(
+            name="Ranking Org",
+            org_type=OrganizationType.SCHOOL,
+            owner=self.teacher,
+            status="active",
+            is_active=True,
+        )
+        self.teacher.profile.organization = self.org
+        self.teacher.profile.organization_type = self.org.org_type
+        self.teacher.profile.save(update_fields=["organization", "organization_type", "updated_at"])
+
+        self.exam = Exam.objects.create(
+            title="Ranking Exam",
+            author=self.teacher,
+            is_active=True,
+        )
+        self.question = ExamQuestion.objects.create(
+            exam=self.exam,
+            text="Ranking question",
+            order=1,
+            points=1000,
+        )
+
+        self.session = LiveSession.objects.create(exam=self.exam, host_user=self.teacher)
+        self.player_alpha = LivePlayer.objects.create(
+            session=self.session,
+            nickname="Alpha",
+            avatar_key="avatar_1",
+            client_id="rank-alpha",
+            score=100,
+        )
+        self.player_bravo = LivePlayer.objects.create(
+            session=self.session,
+            nickname="Bravo",
+            avatar_key="avatar_2",
+            client_id="rank-bravo",
+            score=120,
+        )
+        self.player_charlie = LivePlayer.objects.create(
+            session=self.session,
+            nickname="Charlie",
+            avatar_key="avatar_3",
+            client_id="rank-charlie",
+            score=150,
+        )
+
+    def test_question_results_keep_scoreboard_order_separate_from_speed_rank(self):
+        fast_low_points = LiveAnswer.objects.create(
+            session=self.session,
+            player=self.player_alpha,
+            question_id=self.question.id,
+            choice_id=11,
+            choice_ids=[11],
+            is_correct=False,
+            answer_ms=200,
+            awarded_points=400,
+        )
+        slower_high_points = LiveAnswer.objects.create(
+            session=self.session,
+            player=self.player_bravo,
+            question_id=self.question.id,
+            choice_id=12,
+            choice_ids=[12],
+            is_correct=True,
+            answer_ms=500,
+            awarded_points=800,
+        )
+        slowest_high_points = LiveAnswer.objects.create(
+            session=self.session,
+            player=self.player_charlie,
+            question_id=self.question.id,
+            choice_id=13,
+            choice_ids=[13],
+            is_correct=True,
+            answer_ms=700,
+            awarded_points=800,
+        )
+
+        results = serialize_question_results(self.session, self.question.id, limit=10)
+
+        self.assertEqual(
+            [row["player_id"] for row in results],
+            [self.player_bravo.id, self.player_charlie.id, self.player_alpha.id],
+        )
+        self.assertEqual(results[0]["answer_rank"], 2)
+        self.assertEqual(results[1]["answer_rank"], 3)
+        self.assertEqual(results[2]["answer_rank"], 1)
+
+        personal = serialize_player_question_result(self.session, self.question.id, self.player_alpha.id)
+        self.assertEqual(personal["answer_rank"], 1)
+        self.assertEqual(personal["awarded_points"], fast_low_points.awarded_points)
+        self.assertEqual(personal["total_score"], self.player_alpha.score)
+
+    def test_previous_top_before_question_uses_score_before_and_existing_tiebreaks(self):
+        LiveAnswer.objects.create(
+            session=self.session,
+            player=self.player_alpha,
+            question_id=self.question.id,
+            choice_id=21,
+            choice_ids=[21],
+            is_correct=True,
+            answer_ms=300,
+            awarded_points=50,
+        )
+        LiveAnswer.objects.create(
+            session=self.session,
+            player=self.player_bravo,
+            question_id=self.question.id,
+            choice_id=22,
+            choice_ids=[22],
+            is_correct=True,
+            answer_ms=350,
+            awarded_points=60,
+        )
+        LiveAnswer.objects.create(
+            session=self.session,
+            player=self.player_charlie,
+            question_id=self.question.id,
+            choice_id=23,
+            choice_ids=[23],
+            is_correct=True,
+            answer_ms=400,
+            awarded_points=100,
+        )
+
+        previous_top = serialize_top_before_question(self.session, self.question.id, limit=10)
+
+        self.assertEqual(
+            [(row["player_id"], row["score"]) for row in previous_top],
+            [
+                (self.player_bravo.id, 60),
+                (self.player_alpha.id, 50),
+                (self.player_charlie.id, 50),
+            ],
+        )
 
 
 # ---------------------------------------------------------------------------
