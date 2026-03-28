@@ -2,7 +2,7 @@ from django.db import transaction
 from django.db.models.signals import m2m_changed, post_save, pre_save
 from django.dispatch import receiver
 
-from apps.courses.models import CourseMembership
+from apps.courses.models.enrollment import CourseMembership
 from apps.exams.models import StudentGroup
 
 

@@ -29,7 +29,8 @@ from django.utils.translation import pgettext, pgettext_lazy
 from django.views.decorators.http import require_POST
 from django.views.generic import ListView, View
 
-from apps.courses.models import Course, CourseMembership
+from apps.courses.models.course import Course
+from apps.courses.models.enrollment import CourseMembership
 from apps.exams.models import Exam, StudentGroup
 from core.helpers import _tenant_scoped_courses
 from core.permissions import request_has_permission

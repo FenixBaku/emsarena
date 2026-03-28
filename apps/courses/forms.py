@@ -16,7 +16,8 @@ from django.utils.translation import pgettext_lazy
 
 from core.upload_security import IMAGE_ALLOWED_EXTENSIONS, randomize_uploaded_filename, validate_uploaded_file
 
-from .models import Course, CourseResource, CourseTopic
+from .models.course import Course
+from .models.material import CourseResource, CourseTopic
 
 # ════════════════════════════════════════════════════════════════════════════
 # COURSE FORM (Kurs Yaratma/Redaksiya)

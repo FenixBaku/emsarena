@@ -16,7 +16,7 @@ from django.utils.translation import pgettext
 from django.views.generic import CreateView, View
 
 from apps.courses.forms import CourseResourceForm
-from apps.courses.models import CourseResource
+from apps.courses.models.material import CourseResource
 
 from ._helpers import IsCourseOwnerMixin, _get_owner_course_or_404
 

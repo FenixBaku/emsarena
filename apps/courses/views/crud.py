@@ -23,7 +23,7 @@ from django.views.decorators.http import require_POST
 from django.views.generic import CreateView, ListView, UpdateView, View
 
 from apps.courses.forms import CourseForm
-from apps.courses.models import Course
+from apps.courses.models.course import Course
 from apps.organizations.models import Organization
 from core.helpers import _safe_same_origin_redirect_path
 from core.permissions import is_superadmin_user

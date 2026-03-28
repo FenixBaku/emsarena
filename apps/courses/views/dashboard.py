@@ -21,7 +21,8 @@ from django.views.generic import DetailView
 
 from apps.assignments.models import Submission
 from apps.courses.forms import CourseResourceForm, CourseTopicForm
-from apps.courses.models import Course, CourseMembership
+from apps.courses.models.course import Course
+from apps.courses.models.enrollment import CourseMembership
 from apps.exams.models import Exam, ExamAttempt, StudentGroup
 from apps.labs.models import LabAssignment, LabSubmission
 from apps.projects.models import ProjectSubmission

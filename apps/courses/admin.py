@@ -11,7 +11,10 @@ Nə üçün:
 
 from django.contrib import admin
 
-from .models import Course, CourseGroup, CourseInstructor, CourseMembership, CourseResource, CourseTopic
+from .models.course import Course
+from .models.enrollment import CourseMembership
+from .models.material import CourseResource, CourseTopic
+from .models.schedule import CourseGroup, CourseInstructor
 
 # ════════════════════════════════════════════════════════════════════════════
 # COURSE ADMIN

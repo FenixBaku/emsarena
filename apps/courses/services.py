@@ -8,7 +8,7 @@ from django.db.models import Q
 
 from apps.exams.models import StudentGroup
 
-from .models import CourseMembership
+from .models.enrollment import CourseMembership
 
 # ════════════════════════════════════════════════════════════════════════════
 # Course Enrollment Services

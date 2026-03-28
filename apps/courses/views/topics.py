@@ -18,7 +18,7 @@ from django.utils.translation import pgettext, pgettext_lazy
 from django.views.generic import CreateView, UpdateView, View
 
 from apps.courses.forms import CourseTopicForm
-from apps.courses.models import CourseTopic
+from apps.courses.models.material import CourseTopic
 
 from ._helpers import IsCourseOwnerMixin, _get_owner_course_or_404, _owner_courses_queryset
 

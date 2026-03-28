@@ -18,7 +18,7 @@ from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.shortcuts import get_object_or_404
 from django.utils.translation import pgettext
 
-from apps.courses.models import Course
+from apps.courses.models.course import Course
 from core.helpers import _tenant_scoped_courses
 from core.permissions import request_has_permission
 from core.tenancy import restore_request_organization_from_profile
