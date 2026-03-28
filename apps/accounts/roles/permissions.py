@@ -1,18 +1,20 @@
 """
-Organization-scoped role system for the User model.
-
-Authorization resolves from active organization memberships only.
-Legacy Django auth groups are not used for role checks.
+Membership-driven RBAC evaluation helpers for the User model.
 """
 
-from django.contrib.auth import get_user_model
+from __future__ import annotations
+
 from django.core.exceptions import ObjectDoesNotExist
 
 from apps.accounts.models import ProfileRole
 from apps.organizations.services import get_active_memberships
-from core.constants import ROLE_LEVEL_ADMIN, ROLE_LEVEL_MODERATOR, ROLE_LEVEL_TEACHER, ROLE_LEVEL_TOP_ADMIN, ROLE_LEVELS
-
-User = get_user_model()
+from core.constants import (
+    ROLE_LEVEL_ADMIN,
+    ROLE_LEVEL_MODERATOR,
+    ROLE_LEVEL_TEACHER,
+    ROLE_LEVEL_TOP_ADMIN,
+    ROLE_LEVELS,
+)
 
 
 def _get_profile_safe(self):
@@ -58,7 +60,6 @@ def _resolve_active_organization_context(self):
         ]
         return active_organization, memberships
 
-    active_organization = getattr(self, "_active_organization", None)
     if active_organization is None:
         return None, []
 
@@ -188,58 +189,21 @@ def _is_top_admin(self):
     return self._highest_role_level() >= ROLE_LEVEL_TOP_ADMIN
 
 
-User.add_to_class("set_active_organization_context", _set_active_organization_context)
-User.add_to_class("clear_active_organization_context", _clear_active_organization_context)
-User.add_to_class("get_active_organization", _get_active_organization)
-User.add_to_class("active_organization", property(_get_active_organization))
-
-User.add_to_class("is_teacher", property(lambda self: _has_role(self, "teacher")))
-User.add_to_class("is_student", property(lambda self: _has_role(self, "student")))
-User.add_to_class("is_assistant_teacher", property(lambda self: _has_role(self, "assistant_teacher")))
-User.add_to_class("is_moderator", property(lambda self: _has_role(self, "moderator")))
-
-User.add_to_class("is_rector", property(lambda self: _has_role(self, "rector")))
-User.add_to_class("is_vice_rector", property(lambda self: _has_role(self, "vice_rector")))
-User.add_to_class("is_dean", property(lambda self: _has_role(self, "dean")))
-User.add_to_class("is_vice_dean", property(lambda self: _has_role(self, "vice_dean")))
-User.add_to_class("is_department_head", property(lambda self: _has_role(self, "department_head")))
-User.add_to_class("is_professor", property(lambda self: _has_role(self, "professor")))
-User.add_to_class(
-    "is_associate_professor",
-    property(lambda self: _has_role(self, "associate_professor")),
-)
-User.add_to_class("is_lab_assistant", property(lambda self: _has_role(self, "lab_assistant")))
-
-User.add_to_class("is_director", property(lambda self: _has_role(self, "director")))
-User.add_to_class("is_vice_director", property(lambda self: _has_role(self, "vice_director")))
-
-User.add_to_class("is_manager", property(lambda self: _has_role(self, "manager")))
-User.add_to_class("is_senior_instructor", property(lambda self: _has_role(self, "senior_instructor")))
-User.add_to_class("is_instructor", property(lambda self: _has_role(self, "instructor")))
-User.add_to_class("is_assistant", property(lambda self: _has_role(self, "assistant")))
-
-User.add_to_class("is_owner", property(lambda self: _has_role(self, "owner")))
-
-User.add_to_class(
-    "is_superadmin",
-    property(
-        lambda self: bool(self.is_superuser or getattr(_get_profile_safe(self), "role", None) == ProfileRole.SUPERADMIN)
-    ),
-)
-User.add_to_class("is_org_owner", property(lambda self: _has_role(self, ProfileRole.ORG_OWNER)))
-User.add_to_class("is_org_admin", property(lambda self: _has_role(self, ProfileRole.ORG_ADMIN)))
-User.add_to_class("is_member", property(lambda self: _has_role(self, ProfileRole.MEMBER)))
-User.add_to_class("is_hr", property(lambda self: _has_role(self, ProfileRole.HR)))
-User.add_to_class("is_lead_student", property(lambda self: _has_role(self, ProfileRole.LEAD_STUDENT)))
-
-User.add_to_class("is_teacher_or_above", property(_is_teacher_or_above))
-User.add_to_class("is_moderator_or_above", property(_is_moderator_or_above))
-User.add_to_class("is_admin_level", property(_is_admin_level))
-User.add_to_class("is_top_admin", property(_is_top_admin))
-
-User.add_to_class("get_all_roles", _get_all_roles)
-User.add_to_class("_get_all_roles", _get_all_roles)
-User.add_to_class("_highest_role_level", _highest_role_level)
-User.add_to_class("highest_role_level", property(_highest_role_level))
-User.add_to_class("has_role", _has_role)
-User.add_to_class("can_assign_role", _can_assign_role)
+__all__ = [
+    "_can_assign_role",
+    "_clear_active_organization_context",
+    "_get_active_organization",
+    "_get_all_roles",
+    "_get_profile_safe",
+    "_has_role",
+    "_highest_role_level",
+    "_is_admin_level",
+    "_is_authenticated_user",
+    "_is_moderator_or_above",
+    "_is_teacher_or_above",
+    "_is_top_admin",
+    "_membership_effective_level",
+    "_membership_role_aliases",
+    "_resolve_active_organization_context",
+    "_set_active_organization_context",
+]

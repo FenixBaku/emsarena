@@ -15,6 +15,8 @@ import dj_database_url
 import sentry_sdk
 from dotenv import load_dotenv
 
+from .components import split_csv_env
+from .components.logging import build_console_logging
 from .base import (
     ADMIN_2FA_REQUIRED,
     ADMIN_ALLOWED_IPS,
@@ -141,8 +143,7 @@ ADMIN_URL_PREFIX = os.getenv("ADMIN_URL_PREFIX", "manage/")
 if ADMIN_URL_PREFIX.strip("/").lower() == "admin":
     raise ImproperlyConfigured("ADMIN_URL_PREFIX must not expose the default /admin/ path in production.")
 
-_raw_admin_ips = os.getenv("ADMIN_ALLOWED_IPS", "")
-ADMIN_ALLOWED_IPS = [ip.strip() for ip in _raw_admin_ips.split(",") if ip.strip()]
+ADMIN_ALLOWED_IPS = split_csv_env("ADMIN_ALLOWED_IPS")
 if not ADMIN_ALLOWED_IPS:
     raise ImproperlyConfigured("ADMIN_ALLOWED_IPS must contain at least one address in production.")
 
@@ -154,7 +155,7 @@ ADMIN_OTP_VERIFY_RATE_LIMIT = os.getenv("ADMIN_OTP_VERIFY_RATE_LIMIT", "5/10m")
 ADMIN_OTP_RESEND_RATE_LIMIT = os.getenv("ADMIN_OTP_RESEND_RATE_LIMIT", "3/10m")
 
 # ALLOWED_HOSTS must be properly configured
-ALLOWED_HOSTS = [h.strip() for h in os.getenv("ALLOWED_HOSTS", "").split(",") if h.strip()]
+ALLOWED_HOSTS = split_csv_env("ALLOWED_HOSTS")
 if not ALLOWED_HOSTS:
     raise ImproperlyConfigured("ALLOWED_HOSTS must not be empty in production settings.")
 
@@ -222,46 +223,18 @@ LAN_HOST = os.getenv("LAN_HOST", "emsarena.com")
 LIVE_EXAM_PUBLIC_HOST = os.getenv("LIVE_EXAM_PUBLIC_HOST", "emsarena.com")
 
 # CSRF trusted origins
-raw_csrf = os.getenv("CSRF_TRUSTED_ORIGINS", "")
-CSRF_TRUSTED_ORIGINS = [x.strip() for x in raw_csrf.split(",") if x.strip()]
+CSRF_TRUSTED_ORIGINS = split_csv_env("CSRF_TRUSTED_ORIGINS")
 
 # Site URL
 SITE_URL = os.getenv("SITE_URL", "https://emsarena.com")
 
 # Logging configuration
-LOGGING = {
-    "version": 1,
-    "disable_existing_loggers": False,
-    "filters": {
-        "mask_sensitive": {
-            "()": "core.logging_filters.SensitiveDataFilter",
-        },
-        "request_id": {
-            "()": "core.logging_filters.RequestIdFilter",
-        },
+LOGGING = build_console_logging(
+    formatter_name="json",
+    formatter_config={
+        "()": "core.logging_filters.JsonFormatter",
     },
-    "formatters": {
-        "json": {
-            "()": "core.logging_filters.JsonFormatter",
-        },
-    },
-    "handlers": {
-        "console": {
-            "class": "logging.StreamHandler",
-            "formatter": "json",
-            "filters": ["mask_sensitive", "request_id"],
-        },
-    },
-    "root": {
-        "handlers": ["console"],
-        "level": "INFO",
-    },
-    "loggers": {
-        "django": {
-            "handlers": ["console"],
-            "level": os.getenv("DJANGO_LOG_LEVEL", "INFO"),
-            "propagate": False,
-        },
+    extra_loggers={
         "django.core.mail": {
             "handlers": ["console"],
             "level": "WARNING",
@@ -273,7 +246,7 @@ LOGGING = {
             "propagate": False,
         },
     },
-}
+)
 
 sentry_dsn = (os.getenv("SENTRY_DSN") or "").strip()
 if sentry_dsn:

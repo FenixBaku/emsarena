@@ -12,6 +12,8 @@ from pathlib import Path
 import dj_database_url
 from dotenv import load_dotenv
 
+from .components import split_csv_env
+from .components.logging import build_console_logging
 from .base import (
     ADMIN_ALLOWED_IPS,
     ADMIN_LOGIN_RATE_LIMIT,
@@ -100,10 +102,6 @@ CHANNEL_LAYERS = deepcopy(CHANNEL_LAYERS)
 CACHES = deepcopy(CACHES)
 
 
-def _split_csv_env(name: str, default: str = "") -> list[str]:
-    return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
-
-
 def _env_bool(name: str, default: bool) -> bool:
     """Parse an environment variable as a boolean.
 
@@ -141,7 +139,7 @@ DEBUG = _env_bool("DEBUG", True)
 USE_REDIS = _env_bool("USE_REDIS", False)
 
 # ALLOWED_HOSTS - read from .env or use default
-ALLOWED_HOSTS = _split_csv_env("ALLOWED_HOSTS", "localhost,127.0.0.1,0.0.0.0")
+ALLOWED_HOSTS = split_csv_env("ALLOWED_HOSTS", "localhost,127.0.0.1,0.0.0.0")
 ENABLE_NGROK = os.getenv("ENABLE_NGROK", "False").lower() == "true"
 if ENABLE_NGROK:
     ALLOWED_HOSTS.extend([".ngrok-free.dev", ".ngrok-free.app", ".ngrok.io", ".ngrok.app"])
@@ -227,7 +225,7 @@ LAN_HOST = os.getenv("LAN_HOST", "172.20.10.11:8000")
 LIVE_EXAM_PUBLIC_HOST = os.getenv("LIVE_EXAM_PUBLIC_HOST", "")
 
 # CSRF trusted origins
-CSRF_TRUSTED_ORIGINS = _split_csv_env("CSRF_TRUSTED_ORIGINS")
+CSRF_TRUSTED_ORIGINS = split_csv_env("CSRF_TRUSTED_ORIGINS")
 if ENABLE_NGROK:
     CSRF_TRUSTED_ORIGINS.extend(
         [
@@ -274,39 +272,10 @@ LOGS_DIR = BASE_DIR / "logs"
 # Create logs directory if it doesn't exist
 Path(LOGS_DIR).mkdir(parents=True, exist_ok=True)
 
-LOGGING = {
-    "version": 1,
-    "disable_existing_loggers": False,
-    "filters": {
-        "mask_sensitive": {
-            "()": "core.logging_filters.SensitiveDataFilter",
-        },
-        "request_id": {
-            "()": "core.logging_filters.RequestIdFilter",
-        },
+LOGGING = build_console_logging(
+    formatter_name="verbose",
+    formatter_config={
+        "format": "[%(asctime)s] %(levelname)s [%(request_id)s] %(name)s: %(message)s",
+        "datefmt": "%Y-%m-%dT%H:%M:%S",
     },
-    "formatters": {
-        "verbose": {
-            "format": "[%(asctime)s] %(levelname)s [%(request_id)s] %(name)s: %(message)s",
-            "datefmt": "%Y-%m-%dT%H:%M:%S",
-        },
-    },
-    "handlers": {
-        "console": {
-            "class": "logging.StreamHandler",
-            "formatter": "verbose",
-            "filters": ["mask_sensitive", "request_id"],
-        },
-    },
-    "root": {
-        "handlers": ["console"],
-        "level": "INFO",
-    },
-    "loggers": {
-        "django": {
-            "handlers": ["console"],
-            "level": os.getenv("DJANGO_LOG_LEVEL", "INFO"),
-            "propagate": False,
-        },
-    },
-}
+)

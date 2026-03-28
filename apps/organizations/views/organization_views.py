@@ -1,6 +1,8 @@
 """
-Views for the organizations app.
+Organization selection, dashboard, structure, and settings views.
 """
+
+from __future__ import annotations
 
 from urllib.parse import urlencode
 
@@ -10,36 +12,10 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.translation import pgettext
 
+from apps.organizations.models import Organization
 from core.helpers import _safe_same_origin_redirect_path
 
-from .models import Organization
-from .services import can_user_manage_org, is_tenant_accessible_organization
-
-
-def _can_access_organization(user, organization):
-    if not getattr(user, "is_authenticated", False):
-        return False
-
-    if not is_tenant_accessible_organization(organization):
-        return False
-
-    if getattr(user, "is_superuser", False) or getattr(user, "is_superadmin", False):
-        return True
-
-    if getattr(organization, "owner_id", None) == user.id:
-        return True
-
-    return user.memberships.filter(organization=organization, organization__status="active", is_active=True).exists()
-
-
-def _can_manage_organization(user, organization):
-    if not _can_access_organization(user, organization):
-        return False
-
-    if getattr(user, "is_superuser", False) or getattr(user, "is_superadmin", False):
-        return True
-
-    return can_user_manage_org(user, organization)
+from ._shared import _can_access_organization, _is_superadmin
 
 
 @login_required
@@ -47,23 +23,22 @@ def select_organization(request):
     """
     View for selecting/switching active organization.
     """
-    is_superadmin = getattr(request.user, "is_superuser", False) or getattr(request.user, "is_superadmin", False)
+    is_superadmin = _is_superadmin(request.user)
 
-    # Get all organizations user is a member of
     user_memberships = request.user.memberships.filter(is_active=True, organization__status="active").select_related(
         "organization", "role"
     )
 
     organizations = {}
     for membership in user_memberships:
-        org = membership.organization
-        if org.is_active:
-            if org.id not in organizations:
-                organizations[org.id] = {
-                    "organization": org,
+        organization = membership.organization
+        if organization.is_active:
+            if organization.id not in organizations:
+                organizations[organization.id] = {
+                    "organization": organization,
                     "memberships": [],
                 }
-            organizations[org.id]["memberships"].append(membership)
+            organizations[organization.id]["memberships"].append(membership)
 
     owned_organizations = Organization.objects.filter(owner=request.user, is_active=True, status="active").order_by(
         "name"
@@ -117,29 +92,23 @@ def switch_organization(request, slug):
     """
     Switch to a different organization.
     """
-    # Verify user has access to this organization
     organization = get_object_or_404(Organization, slug=slug, is_active=True)
 
     if not _can_access_organization(request.user, organization):
         messages.error(request, pgettext("organizations.views.message", "no_org_access"))
         return redirect("organizations:select")
 
-    # Set active organization in session
     request.session["active_organization"] = organization.slug
     messages.success(
         request,
         pgettext("organizations.views.message", "switched_to_org").format(organization=organization.name),
     )
 
-    # Redirect to next or home (with validation to prevent open redirect)
     next_url = request.GET.get("next", "")
     safe_path = _safe_same_origin_redirect_path(request, next_url)
     if safe_path:
         return redirect(safe_path)
     return redirect("organizations:dashboard", slug=organization.slug)
-
-
-# Sprint 6: Dashboard and Management Views
 
 
 @login_required
@@ -155,22 +124,18 @@ def organization_dashboard(request, slug):
         messages.error(request, pgettext("organizations.views.message", "no_org_access"))
         return redirect("organizations:select")
 
-    # Set as active organization
     request.session["active_organization"] = organization.slug
 
-    # Get stats
     stats = {
         "total_members": organization.memberships.filter(is_active=True).count(),
         "total_units": organization.units.filter(is_active=True).count(),
         "total_roles": organization.roles.filter(is_active=True).count(),
     }
 
-    # Get recent activity from audit log
     recent_activity = (
         AuditLog.objects.filter(organization=organization).select_related("user").order_by("-created_at")[:10]
     )
 
-    # Get user's memberships in this org
     user_memberships = request.user.memberships.filter(organization=organization, is_active=True).select_related("role")
 
     context = {
@@ -194,7 +159,6 @@ def organization_structure(request, slug):
         messages.error(request, pgettext("organizations.views.message", "no_org_access"))
         return redirect("organizations:select")
 
-    # Get all units in tree structure
     units = organization.units.filter(parent=None).prefetch_related("children", "children__children").order_by("order")
 
     context = {
@@ -203,77 +167,6 @@ def organization_structure(request, slug):
     }
 
     return render(request, "organizations/structure.html", context)
-
-
-@login_required
-def organization_members(request, slug):
-    """
-    Member management with filters and search.
-    """
-    from django.db.models import Q
-
-    organization = get_object_or_404(Organization, slug=slug, is_active=True)
-
-    if not _can_manage_organization(request.user, organization):
-        messages.error(request, pgettext("organizations.views.message", "no_org_access"))
-        return redirect("organizations:select")
-
-    # Get members with filters
-    members = organization.memberships.filter(is_active=True).select_related("user", "role", "scope_unit")
-
-    # Filter by role
-    role_filter = request.GET.get("role")
-    if role_filter:
-        members = members.filter(role__name=role_filter)
-
-    # Search by name or email
-    search = request.GET.get("search")
-    if search:
-        members = members.filter(
-            Q(user__username__icontains=search)
-            | Q(user__email__icontains=search)
-            | Q(user__first_name__icontains=search)
-            | Q(user__last_name__icontains=search)
-        )
-
-    # Get all roles for filter
-    roles = organization.roles.filter(is_active=True).order_by("name")
-
-    context = {
-        "organization": organization,
-        "members": members,
-        "roles": roles,
-        "current_role": role_filter,
-        "search_query": search,
-    }
-
-    return render(request, "organizations/members.html", context)
-
-
-@login_required
-def organization_roles(request, slug):
-    """
-    Role management with permission matrix.
-    """
-    organization = get_object_or_404(Organization, slug=slug, is_active=True)
-
-    if not _can_manage_organization(request.user, organization):
-        messages.error(request, pgettext("organizations.views.message", "no_org_access"))
-        return redirect("organizations:select")
-
-    # Get all roles
-    roles = organization.roles.all().order_by("-level")
-
-    # Get permission categories
-    from .permissions import PERMISSION_CATEGORIES
-
-    context = {
-        "organization": organization,
-        "roles": roles,
-        "permission_categories": PERMISSION_CATEGORIES,
-    }
-
-    return render(request, "organizations/roles.html", context)
 
 
 @login_required
@@ -287,13 +180,15 @@ def organization_settings(request, slug):
         messages.error(request, pgettext("organizations.views.message", "no_org_access"))
         return redirect("organizations:select")
 
-    is_superadmin = getattr(request.user, "is_superuser", False) or getattr(request.user, "is_superadmin", False)
+    is_superadmin = _is_superadmin(request.user)
     is_owner = organization.owner == request.user
 
     if not is_superadmin and not is_owner:
-        # Check if user has admin role
         has_admin = request.user.memberships.filter(
-            organization=organization, organization__status="active", role__level__gte=90, is_active=True
+            organization=organization,
+            organization__status="active",
+            role__level__gte=90,
+            is_active=True,
         ).exists()
 
         if not has_admin:
@@ -301,7 +196,6 @@ def organization_settings(request, slug):
             return redirect("organizations:dashboard", slug=slug)
 
     if request.method == "POST":
-        # Update organization settings
         organization.description = request.POST.get("description", "")
         organization.email = request.POST.get("email", "")
         organization.phone = request.POST.get("phone", "")
@@ -318,3 +212,12 @@ def organization_settings(request, slug):
     }
 
     return render(request, "organizations/settings.html", context)
+
+
+__all__ = [
+    "organization_dashboard",
+    "organization_settings",
+    "organization_structure",
+    "select_organization",
+    "switch_organization",
+]
