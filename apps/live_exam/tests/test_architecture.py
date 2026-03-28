@@ -4,10 +4,19 @@ from django.test import SimpleTestCase
 class LiveExamArchitectureModulesTest(SimpleTestCase):
     def test_refactored_modules_are_importable(self):
         from apps.live_exam import auth, scoring, serializers, transport
+        from apps.live_exam import consumers
+        from apps.live_exam.consumers import connection, host_actions, message_router, player_actions, state_sync
         from apps.live_exam.domain import session
 
         self.assertTrue(hasattr(auth, "authorize_socket_connection"))
         self.assertTrue(hasattr(auth, "get_client_id"))
+        self.assertTrue(hasattr(consumers, "LiveLobbyConsumer"))
+        self.assertTrue(hasattr(consumers, "LivePlayConsumer"))
+        self.assertTrue(hasattr(connection, "LiveSessionSocketAuthMixin"))
+        self.assertTrue(hasattr(host_actions, "LivePlayHostActionMixin"))
+        self.assertTrue(hasattr(message_router, "LivePlayMessageRouterMixin"))
+        self.assertTrue(hasattr(player_actions, "LivePlayPlayerActionMixin"))
+        self.assertTrue(hasattr(state_sync, "LivePlayStateSyncMixin"))
         self.assertTrue(hasattr(session, "get_question_by_index"))
         self.assertTrue(hasattr(session, "get_total_questions"))
         self.assertTrue(hasattr(scoring, "save_answer_and_score"))
