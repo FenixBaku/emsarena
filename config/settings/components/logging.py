@@ -63,4 +63,3 @@ def build_console_logging(
         },
         "loggers": loggers,
     }
-

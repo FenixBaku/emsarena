@@ -15,8 +15,6 @@ import dj_database_url
 import sentry_sdk
 from dotenv import load_dotenv
 
-from .components import split_csv_env
-from .components.logging import build_console_logging
 from .base import (
     ADMIN_2FA_REQUIRED,
     ADMIN_ALLOWED_IPS,
@@ -97,6 +95,8 @@ from .base import (
     WSGI_APPLICATION,
     X_FRAME_OPTIONS,
 )
+from .components import split_csv_env
+from .components.logging import build_console_logging
 
 
 def _env_bool(name: str, default: bool) -> bool:

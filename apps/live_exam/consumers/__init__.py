@@ -2,7 +2,7 @@ from channels.generic.websocket import AsyncJsonWebsocketConsumer
 
 from .connection import LiveLobbyConnectionMixin, LivePlayConnectionMixin, LiveSessionSocketAuthMixin
 from .host_actions import LivePlayHostActionMixin
-from .message_router import LiveSocketEventMixin, LivePlayMessageRouterMixin
+from .message_router import LivePlayMessageRouterMixin, LiveSocketEventMixin
 from .player_actions import LivePlayPlayerActionMixin
 from .state_sync import LiveLobbyStateSyncMixin, LivePlayStateSyncMixin
 

@@ -21,4 +21,3 @@ CACHES = {
         "LOCATION": REDIS_CACHE_URL,
     }
 }
-

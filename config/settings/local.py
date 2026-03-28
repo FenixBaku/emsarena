@@ -12,8 +12,6 @@ from pathlib import Path
 import dj_database_url
 from dotenv import load_dotenv
 
-from .components import split_csv_env
-from .components.logging import build_console_logging
 from .base import (
     ADMIN_ALLOWED_IPS,
     ADMIN_LOGIN_RATE_LIMIT,
@@ -93,6 +91,8 @@ from .base import (
     X_FRAME_OPTIONS,
     _redis_url_with_db,
 )
+from .components import split_csv_env
+from .components.logging import build_console_logging
 
 # Make mutable copies of lists inherited from base so that local-only
 # additions (debug_toolbar, django_extensions) do not pollute the base module.

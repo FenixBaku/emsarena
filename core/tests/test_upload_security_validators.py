@@ -73,7 +73,9 @@ class FileTypeValidatorModuleTest(SimpleTestCase):
 
 class MalwareScanValidatorModuleTest(SimpleTestCase):
     def test_rejects_pe_signature_in_isolation(self):
-        uploaded_file = SimpleUploadedFile("document.pdf", b"MZ\x90\x00\x03\x00\x00\x00", content_type="application/pdf")
+        uploaded_file = SimpleUploadedFile(
+            "document.pdf", b"MZ\x90\x00\x03\x00\x00\x00", content_type="application/pdf"
+        )
 
         with self.assertRaises(ValidationError):
             validate_file_signature(uploaded_file)

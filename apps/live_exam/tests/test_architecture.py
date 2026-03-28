@@ -3,8 +3,7 @@ from django.test import SimpleTestCase
 
 class LiveExamArchitectureModulesTest(SimpleTestCase):
     def test_refactored_modules_are_importable(self):
-        from apps.live_exam import auth, scoring, serializers, transport
-        from apps.live_exam import consumers
+        from apps.live_exam import auth, consumers, scoring, serializers, transport
         from apps.live_exam.consumers import connection, host_actions, message_router, player_actions, state_sync
         from apps.live_exam.domain import session
 

@@ -26,9 +26,7 @@ from .permissions import (
 
 
 def _superadmin_property(self):
-    return bool(
-        self.is_superuser or getattr(_get_profile_safe(self), "role", None) == ProfileRole.SUPERADMIN
-    )
+    return bool(self.is_superuser or getattr(_get_profile_safe(self), "role", None) == ProfileRole.SUPERADMIN)
 
 
 def attach_role_helpers(user_model=None):

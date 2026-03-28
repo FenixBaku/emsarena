@@ -68,4 +68,3 @@ CONTENT_SECURITY_POLICY = {
         "form-action": [SELF],
     }
 }
-
