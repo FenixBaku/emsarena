@@ -11,6 +11,8 @@ from django.contrib.auth import logout
 from django.shortcuts import redirect
 from django.utils import timezone
 
+from apps.organizations.middleware.redirects import get_status_enforced_organization
+
 logger = logging.getLogger(__name__)
 
 
@@ -63,7 +65,7 @@ class SuspendedOrganizationMiddleware:
 
     def __call__(self, request):
         if request.user.is_authenticated and not request.user.is_superuser:
-            organization = getattr(request, "blocked_organization", None) or getattr(request, "organization", None)
+            organization = get_status_enforced_organization(request)
 
             if organization and organization.status != "active":
                 is_superadmin = getattr(request.user, "is_superadmin", False)
