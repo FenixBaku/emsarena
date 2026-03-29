@@ -2,12 +2,9 @@
 Organization-scoped role assignment view with strict RBAC enforcement.
 """
 
-from uuid import UUID
-
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
-from django.db.models import Q
 from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
 from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -18,7 +15,8 @@ from django.utils.translation import pgettext_lazy
 from apps.notifications.models import StudentOrganizationRequestStatus
 from apps.organizations.models import Membership
 
-from ...models import ProfileRole, UserProfile
+from ...models import UserProfile
+from ._role_checks import _is_admin_role, _is_owner_role, _owner_membership_queryset, _parse_uuid
 from .._helpers import (
     ROLE_ASSIGNMENT_OPERATION_TOKEN_MAX_AGE_SECONDS,
     ROLE_ASSIGNMENT_OPERATION_TOKEN_SALT,
@@ -69,41 +67,6 @@ def role_assignment(request):
     can_assign_admin_roles = (
         is_superadmin or can_assign_owner_roles or has_permission(actor_permission_list, "org.admin.assign")
     )
-
-    def _parse_uuid(raw_value):
-        try:
-            return UUID(str(raw_value))
-        except (TypeError, ValueError, AttributeError):
-            return None
-
-    def _is_owner_role(role):
-        if role is None:
-            return False
-        role_name = (role.name or "").strip().lower()
-        return role.level >= 100 or "owner" in role_name or role_name in {"rector", "director", "manager"}
-
-    def _is_admin_role(role):
-        if role is None:
-            return False
-        role_name = (role.name or "").strip().lower()
-        return (
-            _is_owner_role(role)
-            or role.level >= ProfileRole.LEVELS.get(ProfileRole.ORG_ADMIN, 80)
-            or "admin" in role_name
-        )
-
-    def _owner_membership_queryset():
-        return Membership.objects.filter(
-            organization=org,
-            is_active=True,
-            role__is_active=True,
-        ).filter(
-            Q(role__level__gte=100)
-            | Q(role__name__icontains="owner")
-            | Q(role__name__iexact="rector")
-            | Q(role__name__iexact="director")
-            | Q(role__name__iexact="manager")
-        )
 
     def _wants_json_response():
         if request.headers.get("X-Requested-With") == "XMLHttpRequest":
@@ -331,7 +294,7 @@ def role_assignment(request):
             )
 
         if _is_owner_role(target_membership.role) and not _is_owner_role(target_role):
-            has_other_owner = _owner_membership_queryset().exclude(id=target_membership.id).exists()
+            has_other_owner = _owner_membership_queryset(org).exclude(id=target_membership.id).exists()
             if not has_other_owner:
                 return _deny_assignment(
                     "last_owner_must_remain",
