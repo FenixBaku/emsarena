@@ -5,9 +5,11 @@ Fast, isolated configuration for running tests.
 
 import os
 
+from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
 
 import dj_database_url
+from dotenv import load_dotenv
 
 from .base import (
     ADMIN_2FA_REQUIRED,
@@ -76,6 +78,39 @@ from .base import (
     X_FRAME_OPTIONS,
 )
 
+# Load environment variables from the project .env file so plain `pytest`
+# picks up the same PostgreSQL credentials developers use locally.
+load_dotenv(BASE_DIR / ".env")
+
+
+def _get_test_database_url() -> str:
+    database_url = (os.getenv("DATABASE_URL") or "").strip()
+    if database_url:
+        return database_url
+
+    raise ImproperlyConfigured(
+        "config.settings.test requires DATABASE_URL to be set in the environment or .env.\n"
+        "Tests only support PostgreSQL and will not fall back to SQLite.\n"
+        "Example:\n"
+        "  DATABASE_URL=postgresql://user:password@localhost:5432/emsarena_db"
+    )
+
+
+def _build_test_database_config() -> dict[str, object]:
+    database_config = dj_database_url.config(
+        default=_get_test_database_url(),
+        conn_max_age=0,
+        conn_health_checks=False,
+    )
+    engine = database_config.get("ENGINE")
+    if engine != "django.db.backends.postgresql":
+        raise ImproperlyConfigured(
+            "config.settings.test requires PostgreSQL, but DATABASE_URL resolved to "
+            f"{engine!r}."
+        )
+    return database_config
+
+
 # Use environment secret for tests when provided; otherwise generate ephemeral key.
 SECRET_KEY = os.getenv("SECRET_KEY") or get_random_secret_key()
 
@@ -84,17 +119,8 @@ DEBUG = False
 
 ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver"]
 
-# Use PostgreSQL for tests to match the production environment.
-# The DATABASE_URL environment variable is set by the CI pipeline.
-# For local development, fall back to a dedicated test database.
-_DEFAULT_TEST_DB_URL = "postgres://localhost/test_emsarena"
-DATABASES = {
-    "default": dj_database_url.config(
-        default=os.getenv("DATABASE_URL", _DEFAULT_TEST_DB_URL),
-        conn_max_age=0,
-        conn_health_checks=False,
-    )
-}
+# Tests must use PostgreSQL to match production behavior.
+DATABASES = {"default": _build_test_database_config()}
 
 # Use in-memory channel layer for tests
 CHANNEL_LAYERS = {

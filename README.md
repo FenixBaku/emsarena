@@ -685,3 +685,10 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 ---
 
 **⭐ If you find this project useful, please consider giving it a star on GitHub!**
+
+# Running Test
+./scripts/test_notifications.sh
+./scripts/test_notifications.sh --create-db
+pytest --reuse-db apps/notifications/tests/test_notifications.py
+pytest --reuse-db apps/notifications/tests/test_notifications.py::NotificationModelTest::test_default_is_unread
+pytest --reuse-db apps/notifications/tests/test_notification_events.py -k teacher

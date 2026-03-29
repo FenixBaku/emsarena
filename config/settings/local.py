@@ -6,6 +6,7 @@ Development environment configuration.
 from __future__ import annotations
 
 import os
+import sys
 from copy import deepcopy
 from pathlib import Path
 
@@ -115,6 +116,15 @@ def _env_bool(name: str, default: bool) -> bool:
     return value in {"1", "true", "yes", "on"}
 
 
+def _is_test_process() -> bool:
+    argv = [arg.lower() for arg in sys.argv]
+    if len(argv) > 1 and argv[1] == "test":
+        return True
+
+    entrypoint = Path(argv[0]).name if argv else ""
+    return "pytest" in entrypoint or bool(os.getenv("PYTEST_CURRENT_TEST"))
+
+
 # Load environment variables from .env file
 load_dotenv(BASE_DIR / ".env")
 
@@ -153,6 +163,16 @@ DATABASES = {
         conn_health_checks=True,
     )
 }
+
+if _is_test_process() and DATABASES["default"].get("ENGINE") != "django.db.backends.postgresql":
+    from django.core.exceptions import ImproperlyConfigured
+
+    raise ImproperlyConfigured(
+        "Tests must run against PostgreSQL. config.settings.local resolved "
+        f"DATABASES['default'] to {DATABASES['default'].get('ENGINE')!r}.\n"
+        "Set DATABASE_URL to a PostgreSQL DSN in your environment/.env or use "
+        "DJANGO_SETTINGS_MODULE=config.settings.test."
+    )
 
 # Recompute Redis-derived URLs after loading .env so local overrides take effect.
 REDIS_URL = os.getenv("REDIS_URL", REDIS_URL).strip()
