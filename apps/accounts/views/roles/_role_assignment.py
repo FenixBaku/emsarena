@@ -5,8 +5,7 @@ Organization-scoped role assignment view with strict RBAC enforcement.
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
-from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
-from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
@@ -16,10 +15,16 @@ from apps.notifications.models import StudentOrganizationRequestStatus
 from apps.organizations.models import Membership
 
 from ...models import UserProfile
+from ._denial import (
+    _build_operation_token,
+    _build_role_assignment_audit_values,
+    _deny_assignment,
+    _validate_operation_token,
+    _wants_json_response,
+)
 from ._role_checks import _is_admin_role, _is_owner_role, _owner_membership_queryset, _parse_uuid
 from .._helpers import (
     ROLE_ASSIGNMENT_OPERATION_TOKEN_MAX_AGE_SECONDS,
-    ROLE_ASSIGNMENT_OPERATION_TOKEN_SALT,
     _append_query_params,
     _close_other_pending_student_requests,
     _collect_actor_permissions,
@@ -68,180 +73,10 @@ def role_assignment(request):
         is_superadmin or can_assign_owner_roles or has_permission(actor_permission_list, "org.admin.assign")
     )
 
-    def _wants_json_response():
-        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
-            return True
-        accepted = request.headers.get("Accept", "")
-        return "application/json" in accepted.lower()
-
-    def _resolve_request_id():
-        raw_request_id = (
-            getattr(request, "request_id", None)
-            or request.META.get("HTTP_X_REQUEST_ID")
-            or request.META.get("HTTP_X_CORRELATION_ID")
-        )
-        return str(raw_request_id).strip() if raw_request_id else ""
-
-    def _build_role_assignment_audit_values(
-        *,
-        status,
-        action_name,
-        target_role=None,
-        target_membership=None,
-        target_user=None,
-        old_role=None,
-        reason_code="",
-        extra=None,
-    ):
-        resolved_target_user = target_user or (target_membership.user if target_membership is not None else None)
-        resolved_old_role = old_role or (target_membership.role if target_membership is not None else None)
-
-        values = {
-            "status": status,
-            "action_type": action_name or request.POST.get("action", ""),
-            "actor_user_id": str(request.user.id),
-            "org_id": str(org.id),
-            "target_user_id": str(resolved_target_user.id) if resolved_target_user is not None else "",
-            "membership_id": str(target_membership.id) if target_membership is not None else "",
-            "old_role_id": str(resolved_old_role.id) if resolved_old_role is not None else "",
-            "old_role_name": (resolved_old_role.display_name if resolved_old_role is not None else ""),
-            "new_role_id": str(target_role.id) if target_role is not None else "",
-            "new_role_name": (target_role.display_name if target_role is not None else ""),
-            "reason_code": reason_code or "",
-            "request_id": _resolve_request_id(),
-        }
-        if extra:
-            values.update(extra)
-        return values
-
-    def _deny_assignment(
-        reason_code,
-        reason_message,
-        *,
-        status=403,
-        action_name=None,
-        target_membership=None,
-        target_user=None,
-        target_role=None,
-        extra=None,
-        force_json=False,
-    ):
-        resource_type = "role_assignment"
-        resource_id = ""
-        resource_repr = action_name or (request.POST.get("action", "") if request.method == "POST" else "")
-
-        if target_membership is not None:
-            resource_type = "membership"
-            resource_id = str(target_membership.id)
-            resource_repr = str(target_membership)
-        elif target_user is not None:
-            resource_type = "user"
-            resource_id = str(target_user.id)
-            resource_repr = target_user.username
-
-        denied_values = _build_role_assignment_audit_values(
-            status="denied",
-            action_name=action_name,
-            target_role=target_role,
-            target_membership=target_membership,
-            target_user=target_user,
-            old_role=(target_membership.role if target_membership is not None else None),
-            reason_code=reason_code,
-            extra={
-                "action": action_name or request.POST.get("action", ""),
-                "active_organization_id": str(org.id),
-                "requested_membership_id": request.POST.get("membership_id"),
-                "requested_user_id": request.POST.get("user_id"),
-                "requested_role_id": request.POST.get("role_id"),
-                "reason": reason_message,
-            },
-        )
-        if target_role is not None:
-            denied_values["requested_role_name"] = target_role.name
-            denied_values["requested_role_level"] = target_role.level
-        if extra:
-            denied_values.update(extra)
-
-        create_audit_log(
-            user=request.user,
-            organization=org,
-            action="update",
-            resource_type=resource_type,
-            resource_id=resource_id,
-            resource_repr=resource_repr,
-            old_values=None,
-            new_values=denied_values,
-            reason=reason_message,
-            request=request,
-        )
-
-        if force_json or _wants_json_response():
-            payload = {
-                "success": False,
-                "reason_code": reason_code,
-                "message": reason_message,
-            }
-            if extra:
-                payload["details"] = extra
-            return JsonResponse(payload, status=status)
-
-        if status == 403:
-            return HttpResponseForbidden(reason_message)
-        return HttpResponse(reason_message, status=status)
-
-    def _validate_operation_token(*, action_name, target_role, target_membership=None, target_user=None):
-        raw_token = (request.POST.get("operation_token") or "").strip()
-        if not raw_token:
-            return None
-
-        try:
-            operation_signer = TimestampSigner(salt=ROLE_ASSIGNMENT_OPERATION_TOKEN_SALT)
-            payload = operation_signer.unsign_object(
-                raw_token,
-                max_age=ROLE_ASSIGNMENT_OPERATION_TOKEN_MAX_AGE_SECONDS,
-            )
-        except SignatureExpired:
-            return _deny_assignment(
-                "operation_token_expired",
-                "Əməliyyat tokeninin vaxtı bitib. Yenidən təsdiqləyin.",
-                status=409,
-                action_name=action_name,
-                target_membership=target_membership,
-                target_user=target_user,
-                target_role=target_role,
-            )
-        except BadSignature:
-            return _deny_assignment(
-                "operation_token_invalid",
-                "Əməliyyat tokeni etibarsızdır.",
-                action_name=action_name,
-                target_membership=target_membership,
-                target_user=target_user,
-                target_role=target_role,
-            )
-
-        expected_target_id = str(target_membership.id if target_membership is not None else target_user.id)
-        if (
-            str(payload.get("actor_user_id")) != str(request.user.id)
-            or str(payload.get("organization_id")) != str(org.id)
-            or str(payload.get("target_action")) != str(action_name)
-            or str(payload.get("target_id")) != expected_target_id
-            or str(payload.get("role_id")) != str(target_role.id)
-        ):
-            return _deny_assignment(
-                "operation_token_mismatch",
-                "Təsdiq tokeni seçilmiş əməliyyatla uyğun gəlmir.",
-                action_name=action_name,
-                target_membership=target_membership,
-                target_user=target_user,
-                target_role=target_role,
-            )
-
-        return None
-
     def _enforce_role_change_guards(*, action_name, target_membership, target_role):
         if target_membership.user_id == request.user.id:
             return _deny_assignment(
+                request, org,
                 "self_role_change_forbidden",
                 "Öz rolunuzu dəyişdirə bilməzsiniz.",
                 action_name=action_name,
@@ -252,6 +87,7 @@ def role_assignment(request):
         target_primary_level = get_user_org_role_level(target_membership.user, org)
         if not is_superadmin and target_primary_level >= actor_primary_level:
             return _deny_assignment(
+                request, org,
                 "target_level_not_lower_than_actor",
                 "Yalnız sizdən aşağı səviyyəli üzvlərin rolunu dəyişə bilərsiniz.",
                 action_name=action_name,
@@ -262,6 +98,7 @@ def role_assignment(request):
 
         if not is_superadmin and target_role.level >= actor_primary_level:
             return _deny_assignment(
+                request, org,
                 "requested_role_not_lower_than_actor",
                 "Yalnız sizdən aşağı səviyyəli rolları təyin edə bilərsiniz.",
                 action_name=action_name,
@@ -272,6 +109,7 @@ def role_assignment(request):
 
         if (_is_owner_role(target_membership.role) or _is_owner_role(target_role)) and not can_assign_owner_roles:
             return _deny_assignment(
+                request, org,
                 "owner_role_assignment_permission_required",
                 "`org.owner.assign` icazəsi olmadan owner səviyyəli rol təyini/dəyişimi qadağandır.",
                 action_name=action_name,
@@ -286,6 +124,7 @@ def role_assignment(request):
             and not can_assign_admin_roles
         ):
             return _deny_assignment(
+                request, org,
                 "admin_role_assignment_permission_required",
                 "`org.admin.assign` icazəsi olmadan admin səviyyəli rol təyini/dəyişimi qadağandır.",
                 action_name=action_name,
@@ -297,6 +136,7 @@ def role_assignment(request):
             has_other_owner = _owner_membership_queryset(org).exclude(id=target_membership.id).exists()
             if not has_other_owner:
                 return _deny_assignment(
+                    request, org,
                     "last_owner_must_remain",
                     "Təşkilatda ən az bir owner qalmalıdır.",
                     status=409,
@@ -310,14 +150,15 @@ def role_assignment(request):
     def _resolve_target_role(*, action_name, role_id):
         target_role_uuid = _parse_uuid(role_id)
         if target_role_uuid is None:
-            return None, _deny_assignment("invalid_role_id", "Düzgün `role_id` göndərilməyib.", action_name=action_name)
+            return None, _deny_assignment(request, org, "invalid_role_id", "Düzgün `role_id` göndərilməyib.", action_name=action_name)
 
         target_role = Role.objects.filter(id=target_role_uuid, is_active=True).first()
         if target_role is None:
-            return None, _deny_assignment("role_not_found", "Rol tapılmadı və ya deaktivdir.", action_name=action_name)
+            return None, _deny_assignment(request, org, "role_not_found", "Rol tapılmadı və ya deaktivdir.", action_name=action_name)
 
         if target_role.organization_id != org.id:
             return None, _deny_assignment(
+                request, org,
                 "role_outside_active_organization",
                 "Rol yalnız aktiv təşkilat scope-u daxilində təyin oluna bilər.",
                 action_name=action_name,
@@ -336,6 +177,7 @@ def role_assignment(request):
                 None,
                 None,
                 _deny_assignment(
+                    request, org,
                     "invalid_user_id",
                     "Düzgün `user_id` göndərilməyib.",
                     action_name=action_name,
@@ -350,6 +192,7 @@ def role_assignment(request):
                 None,
                 None,
                 _deny_assignment(
+                    request, org,
                     "target_user_not_found",
                     "İstifadəçi tapılmadı.",
                     action_name=action_name,
@@ -363,6 +206,7 @@ def role_assignment(request):
                 None,
                 None,
                 _deny_assignment(
+                    request, org,
                     "self_role_change_forbidden",
                     "Öz rolunuzu dəyişdirə bilməzsiniz.",
                     action_name=action_name,
@@ -379,6 +223,7 @@ def role_assignment(request):
                 None,
                 None,
                 _deny_assignment(
+                    request, org,
                     "user_bound_to_other_org",
                     "İstifadəçi başqa təşkilata bağlıdır.",
                     action_name=action_name,
@@ -393,6 +238,7 @@ def role_assignment(request):
                 None,
                 None,
                 _deny_assignment(
+                    request, org,
                     "user_has_membership_in_other_org",
                     "İstifadəçi başqa təşkilat üzvlüyünə malikdir.",
                     action_name=action_name,
@@ -408,6 +254,7 @@ def role_assignment(request):
                 None,
                 None,
                 _deny_assignment(
+                    request, org,
                     "target_level_not_lower_than_actor",
                     "Yalnız sizdən aşağı səviyyəli üzvlərin rolunu dəyişə bilərsiniz.",
                     action_name=action_name,
@@ -423,6 +270,7 @@ def role_assignment(request):
                 None,
                 None,
                 _deny_assignment(
+                    request, org,
                     "requested_role_not_lower_than_actor",
                     "Yalnız sizdən aşağı səviyyəli rolları təyin edə bilərsiniz.",
                     action_name=action_name,
@@ -438,6 +286,7 @@ def role_assignment(request):
                 None,
                 None,
                 _deny_assignment(
+                    request, org,
                     "owner_role_assignment_permission_required",
                     "`org.owner.assign` icazəsi olmadan owner səviyyəli rol təyin etmək olmaz.",
                     action_name=action_name,
@@ -452,6 +301,7 @@ def role_assignment(request):
                 None,
                 None,
                 _deny_assignment(
+                    request, org,
                     "admin_role_assignment_permission_required",
                     "`org.admin.assign` icazəsi olmadan admin səviyyəli rol təyin etmək olmaz.",
                     action_name=action_name,
@@ -477,12 +327,13 @@ def role_assignment(request):
                     "accounts.role_assignment.message",
                     "user_did_not_select_this_org_on_signup",
                 )
-                if _wants_json_response() or request.POST.get("action") == "prepare_operation":
+                if _wants_json_response(request) or request.POST.get("action") == "prepare_operation":
                     return (
                         None,
                         None,
                         None,
                         _deny_assignment(
+                            request, org,
                             "user_did_not_select_this_org_on_signup",
                             signup_mismatch_message,
                             action_name=action_name,
@@ -499,6 +350,7 @@ def role_assignment(request):
                     resource_repr=target_user.username,
                     old_values=None,
                     new_values=_build_role_assignment_audit_values(
+                        request, org,
                         status="denied",
                         action_name=action_name,
                         target_role=target_role,
@@ -538,6 +390,7 @@ def role_assignment(request):
         target_membership_uuid = _parse_uuid(membership_id)
         if target_membership_uuid is None:
             return None, _deny_assignment(
+                request, org,
                 "invalid_membership_id",
                 "Düzgün `membership_id` göndərilməyib.",
                 action_name=action_name,
@@ -551,6 +404,7 @@ def role_assignment(request):
         )
         if target_membership is None:
             return None, _deny_assignment(
+                request, org,
                 "membership_not_found",
                 "Üzvlük tapılmadı.",
                 action_name=action_name,
@@ -559,6 +413,7 @@ def role_assignment(request):
 
         if target_membership.organization_id != org.id:
             return None, _deny_assignment(
+                request, org,
                 "membership_outside_active_organization",
                 "Üzvlük yalnız aktiv təşkilat scope-u daxilində idarə oluna bilər.",
                 action_name=action_name,
@@ -575,21 +430,6 @@ def role_assignment(request):
             return None, denied_response
 
         return target_membership, None
-
-    def _build_operation_token(*, action_name, target_role, target_membership=None, target_user=None):
-        if target_membership is None and target_user is None:
-            return None
-
-        target_id = str(target_membership.id if target_membership is not None else target_user.id)
-        payload = {
-            "actor_user_id": str(request.user.id),
-            "organization_id": str(org.id),
-            "target_action": action_name,
-            "target_id": target_id,
-            "role_id": str(target_role.id),
-        }
-        operation_signer = TimestampSigner(salt=ROLE_ASSIGNMENT_OPERATION_TOKEN_SALT)
-        return operation_signer.sign_object(payload)
 
     # Keep legacy minimum-level gate for accessing the assignment endpoint.
     # Actual assignment authorization is enforced by explicit permission checks below.
@@ -622,10 +462,11 @@ def role_assignment(request):
             role_id = request.POST.get("new_role_id") or role_id
 
         if requested_action not in {"attach_user", "update_member"}:
-            return _deny_assignment("unknown_action", "Bilinməyən əməliyyat.", action_name=requested_action or action)
+            return _deny_assignment(request, org, "unknown_action", "Bilinməyən əməliyyat.", action_name=requested_action or action)
 
         if not is_superadmin and actor_primary_membership is None:
             return _deny_assignment(
+                request, org,
                 "actor_not_member_of_active_organization",
                 "Aktiv təşkilatda üzvlük tapılmadı.",
                 action_name=requested_action,
@@ -633,6 +474,7 @@ def role_assignment(request):
 
         if not can_manage_members:
             return _deny_assignment(
+                request, org,
                 "missing_member_management_permission",
                 "`role.assign` və ya `org.manage_members` icazəsi tələb olunur.",
                 action_name=requested_action,
@@ -664,6 +506,7 @@ def role_assignment(request):
 
         if action == "prepare_operation":
             operation_token = _build_operation_token(
+                request, org,
                 action_name=requested_action,
                 target_role=target_role,
                 target_membership=target_membership,
@@ -690,6 +533,7 @@ def role_assignment(request):
             )
 
         token_error = _validate_operation_token(
+            request, org,
             action_name=requested_action,
             target_role=target_role,
             target_membership=target_membership,
@@ -771,6 +615,7 @@ def role_assignment(request):
                     "old_role_name": (attach_old_role.display_name if attach_old_role is not None else ""),
                 },
                 new_values=_build_role_assignment_audit_values(
+                    request, org,
                     status="success",
                     action_name=requested_action,
                     target_role=target_role,
@@ -784,7 +629,7 @@ def role_assignment(request):
             )
 
             success_message = f"Uğurla əlavə edildi: {target_user.username} → {target_role.display_name}."
-            if _wants_json_response():
+            if _wants_json_response(request):
                 return JsonResponse({"success": True, "message": success_message, "redirect_url": next_url})
 
             messages.success(request, success_message)
@@ -845,6 +690,7 @@ def role_assignment(request):
                 "old_role_name": (old_role.display_name if old_role is not None else ""),
             },
             new_values=_build_role_assignment_audit_values(
+                request, org,
                 status="success",
                 action_name=requested_action,
                 target_role=target_role,
@@ -856,7 +702,7 @@ def role_assignment(request):
         )
 
         success_message = f"Uğurla yeniləndi: {target_membership.user.username} → {target_role.display_name}."
-        if _wants_json_response():
+        if _wants_json_response(request):
             return JsonResponse({"success": True, "message": success_message, "redirect_url": next_url})
 
         messages.success(request, success_message)
