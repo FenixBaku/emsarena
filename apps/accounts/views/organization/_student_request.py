@@ -1,0 +1,219 @@
+"""
+Student organization request view.
+"""
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils import timezone
+
+from apps.notifications.models import (
+    StudentOrganizationRequest,
+    StudentOrganizationRequestStatus,
+)
+from apps.notifications.services import notify_org_admins_of_new_request
+from core.constants import OrganizationType
+
+from ...models import UserProfile
+from .._helpers import (
+    STUDENT_ORG_REQUEST_MESSAGE_MAX_LENGTH,
+    STUDENT_PENDING_INVITE_TITLE,
+    _build_student_org_request_section,
+    _membership_request_role_label,
+    _membership_request_role_type_for_profile_role,
+    _pending_student_request_queryset,
+    _resolve_next_url,
+    _role_capabilities,
+    _set_student_org_request_status,
+    _sync_profile_pending_request_snapshot,
+)
+
+
+@login_required
+def student_organization_request(request):
+    """Allow applicants to send or clear organization join requests."""
+    from apps.organizations.models import Membership, Organization
+
+    profile, _ = UserProfile.objects.get_or_create(user=request.user)
+    capabilities = _role_capabilities(request.user, profile)
+    request_role_type = _membership_request_role_type_for_profile_role(profile.role)
+    request_role_label = _membership_request_role_label(request_role_type).lower()
+    default_next = f"{reverse('accounts:profile')}?section=student-organization-request"
+    if request.method == "POST":
+        action = (request.POST.get("action") or "submit_request").strip().lower()
+        next_url = _resolve_next_url(request, default_next)
+
+        if action == "clear_request":
+            request_id = (request.POST.get("request_id") or "").strip()
+            target_request = None
+            if request_id:
+                target_request = (
+                    _pending_student_request_queryset(
+                        user=request.user,
+                        statuses=[StudentOrganizationRequestStatus.PENDING],
+                    )
+                    .filter(id=request_id)
+                    .select_related("organization")
+                    .first()
+                )
+            else:
+                organization_id = (request.POST.get("organization_id") or "").strip()
+                if organization_id:
+                    target_request = (
+                        _pending_student_request_queryset(
+                            user=request.user,
+                            statuses=[StudentOrganizationRequestStatus.PENDING],
+                        )
+                        .filter(organization_id=organization_id)
+                        .select_related("organization")
+                        .first()
+                    )
+
+            if target_request is None:
+                messages.error(request, "Ləğv ediləcək aktiv müraciət tapılmadı.")
+                return redirect(next_url)
+
+            _set_student_org_request_status(
+                request_obj=target_request,
+                status=StudentOrganizationRequestStatus.CANCELLED,
+                note="Müraciət istifadəçi tərəfindən ləğv edildi.",
+                responded_by=request.user,
+            )
+            _sync_profile_pending_request_snapshot(profile)
+            messages.success(request, f"{target_request.organization.name} üçün müraciət ləğv edildi.")
+            return redirect(next_url)
+
+        if "student-organization-request" not in capabilities["allowed_sections"]:
+            messages.error(request, "Bu bölmə yalnız tələbə, müəllim və staff hesabları üçün aktivdir.")
+            return redirect("accounts:profile")
+
+        if action == "submit_request":
+            if profile.organization_id:
+                messages.error(request, "Hazırda təşkilata bağlısınız. Yeni müraciət üçün əvvəlcə çıxış edin.")
+                return redirect(next_url)
+
+            organization_id = (request.POST.get("organization_id") or "").strip()
+            if not organization_id:
+                messages.error(request, "Müraciət üçün bir təşkilat seçin.")
+                return redirect(next_url)
+
+            target_org = (
+                Organization.objects.filter(
+                    id=organization_id,
+                    is_active=True,
+                    status="active",
+                )
+                .exclude(org_type=OrganizationType.INDIVIDUAL)
+                .first()
+            )
+            if target_org is None:
+                messages.error(request, "Seçilən təşkilat tapılmadı və ya aktiv deyil.")
+                return redirect(next_url)
+
+            existing_pending_invite = Membership.objects.filter(
+                user=request.user,
+                organization=target_org,
+                is_active=False,
+                title=STUDENT_PENDING_INVITE_TITLE,
+            ).exists()
+            if existing_pending_invite:
+                messages.info(request, "Bu təşkilatdan sizə artıq dəvət göndərilib. Profildə qəbul edə bilərsiniz.")
+                return redirect(next_url)
+
+            request_message = (request.POST.get("request_message") or "").strip()
+            if len(request_message) > STUDENT_ORG_REQUEST_MESSAGE_MAX_LENGTH:
+                messages.error(
+                    request,
+                    f"Müraciət mesajı maksimum {STUDENT_ORG_REQUEST_MESSAGE_MAX_LENGTH} simvol ola bilər.",
+                )
+                return redirect(next_url)
+
+            existing_pending = (
+                _pending_student_request_queryset(
+                    user=request.user,
+                    organization=target_org,
+                    statuses=[StudentOrganizationRequestStatus.PENDING],
+                )
+                .filter(role_type=request_role_type)
+                .order_by("-created_at")
+                .first()
+            )
+            if existing_pending:
+                existing_pending.message = request_message
+                existing_pending.resolution_note = ""
+                existing_pending.responded_by = None
+                existing_pending.responded_at = None
+                existing_pending.save(
+                    update_fields=[
+                        "message",
+                        "resolution_note",
+                        "responded_by",
+                        "responded_at",
+                        "updated_at",
+                    ]
+                )
+                target_request = existing_pending
+            else:
+                target_request = StudentOrganizationRequest.objects.create(
+                    user=request.user,
+                    organization=target_org,
+                    role_type=request_role_type,
+                    message=request_message,
+                    status=StudentOrganizationRequestStatus.PENDING,
+                )
+                try:
+                    notify_org_admins_of_new_request(request_obj=target_request)
+                except Exception:
+                    pass
+
+            # Keep one pending row per user+organization for cleaner history and UI.
+            duplicate_pending = (
+                _pending_student_request_queryset(
+                    user=request.user,
+                    organization=target_org,
+                    statuses=[StudentOrganizationRequestStatus.PENDING],
+                )
+                .filter(role_type=request_role_type)
+                .exclude(id=target_request.id)
+            )
+            if duplicate_pending.exists():
+                now = timezone.now()
+                duplicate_pending.update(
+                    status=StudentOrganizationRequestStatus.CANCELLED,
+                    resolution_note="Yeni müraciət göndərildiyi üçün əvvəlki pending bağlandı.",
+                    responded_by=request.user,
+                    responded_at=now,
+                    updated_at=now,
+                )
+
+            profile.requested_organization = target_org
+            profile.requested_organization_name = target_org.name
+            profile.requested_organization_message = request_message
+            profile.organization_type = target_org.org_type
+            profile.save(
+                update_fields=[
+                    "requested_organization",
+                    "requested_organization_name",
+                    "requested_organization_message",
+                    "organization_type",
+                    "updated_at",
+                ]
+            )
+            _sync_profile_pending_request_snapshot(profile)
+
+            messages.success(
+                request,
+                f"{target_org.name} üçün {request_role_label} müraciətiniz göndərildi və təsdiq gözləyir.",
+            )
+            return redirect(next_url)
+
+        messages.error(request, "Naməlum əməliyyat.")
+        return redirect(next_url)
+
+    if "student-organization-request" not in capabilities["allowed_sections"]:
+        messages.error(request, "Bu bölmə yalnız tələbə, müəllim və staff hesabları üçün aktivdir.")
+        return redirect("accounts:profile")
+
+    context = _build_student_org_request_section(request=request, profile=profile)
+    return render(request, "accounts/student_organization_request.html", context)
