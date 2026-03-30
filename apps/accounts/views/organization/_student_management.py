@@ -1,5 +1,5 @@
 """
-Organization views: student organization management, requests, invitations.
+Student organization management view.
 """
 
 from django.contrib import messages
@@ -8,32 +8,25 @@ from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.utils import timezone
 
 from apps.notifications.models import (
     MembershipRequestRoleType,
     StudentOrganizationRequest,
     StudentOrganizationRequestStatus,
 )
-from apps.notifications.services import notify_member_removed_from_organization
-from core.constants import OrganizationType
 
 from ...models import ProfileRole, UserProfile
+from ._management_approve import _approve_requested_profile, _reject_requested_profile
+from ._management_invites import _invite_user_for_role, _revoke_sent_invite_for_user
+from ._management_remove import _remove_org_member
 from .._helpers import (
     STUDENT_ORG_MANAGEMENT_MIN_LEVEL,
-    STUDENT_PENDING_INVITE_TITLE,
     _build_student_org_management_section,
-    _close_other_pending_student_requests,
     _csv_to_int_set,
     _ensure_profile_admin_membership,
     _get_active_organization,
     _is_superadmin_user,
-    _map_org_role_to_profile_role,
     _membership_request_role_label,
-    _membership_request_role_type_for_profile_role,
-    _normalized_org_name,
-    _pending_student_request_queryset,
-    _profile_role_for_membership_request_type,
     _resolve_membership_role,
     _resolve_next_url,
     _set_student_org_request_status,
@@ -67,430 +60,6 @@ def student_organization_management(request):
 
     student_role = _resolve_membership_role(org, ProfileRole.STUDENT)
 
-    def _load_pending_request_for_user(target_user, *, include_auto_closed=False):
-        statuses = [StudentOrganizationRequestStatus.PENDING]
-        if include_auto_closed:
-            statuses.append(StudentOrganizationRequestStatus.AUTO_CLOSED)
-        return (
-            _pending_student_request_queryset(
-                user=target_user,
-                organization=org,
-                statuses=statuses,
-            )
-            .order_by("-created_at")
-            .first()
-        )
-
-    def _approve_requested_profile(target_profile):
-        target_user = target_profile.user
-        target_request = _load_pending_request_for_user(target_user)
-
-        if target_request is None:
-            requested_org = target_profile.requested_organization
-            requested_name = _normalized_org_name(target_profile.requested_organization_name)
-            is_requested_for_org = (requested_org is not None and requested_org == org) or (
-                requested_org is None and requested_name and requested_name == _normalized_org_name(org.name)
-            )
-            if not is_requested_for_org:
-                return False, "İstifadəçi bu təşkilatı seçməyib."
-            target_request = StudentOrganizationRequest.objects.create(
-                user=target_user,
-                organization=org,
-                message=(target_profile.requested_organization_message or "").strip(),
-                status=StudentOrganizationRequestStatus.PENDING,
-            )
-
-        if target_profile.organization and target_profile.organization != org:
-            _set_student_org_request_status(
-                request_obj=target_request,
-                status=StudentOrganizationRequestStatus.AUTO_CLOSED,
-                note=f"İstifadəçi artıq {target_profile.organization.name} təşkilatının üzvüdür.",
-                responded_by=request.user,
-            )
-            _sync_profile_pending_request_snapshot(target_profile)
-            return False, "İstifadəçi başqa təşkilata bağlıdır."
-
-        if Membership.objects.filter(
-            user=target_user,
-            organization=org,
-            is_active=False,
-            title=STUDENT_PENDING_INVITE_TITLE,
-        ).exists():
-            return False, "Bu istifadəçi üçün dəvət göndərilib, əvvəlcə istifadəçi qəbul etməlidir."
-
-        if student_role is None:
-            return False, "Bu təşkilat üçün tələbə rolu tapılmadı."
-
-        target_membership = (
-            Membership.objects.filter(user=target_user, organization=org)
-            .select_related("role")
-            .order_by("-is_active", "-is_primary", "-role__level")
-            .first()
-        )
-        if target_membership and not is_superadmin and target_membership.role.level >= user_level:
-            return False, "Yalnız öz səviyyənizdən aşağı istifadəçiləri idarə edə bilərsiniz."
-
-        with transaction.atomic():
-            if target_membership:
-                old_role = target_membership.role.name
-                target_membership.role = student_role
-                target_membership.assigned_by = request.user
-                target_membership.is_active = True
-                target_membership.is_primary = True
-                target_membership.title = ""
-                target_membership.save(
-                    update_fields=[
-                        "role",
-                        "assigned_by",
-                        "is_active",
-                        "is_primary",
-                        "title",
-                        "updated_at",
-                    ]
-                )
-            else:
-                old_role = ""
-                target_membership = Membership.objects.create(
-                    user=target_user,
-                    organization=org,
-                    role=student_role,
-                    assigned_by=request.user,
-                    is_primary=True,
-                    is_active=True,
-                    title="",
-                )
-
-            target_profile.organization = org
-            target_profile.organization_type = org.org_type
-            target_profile.role = ProfileRole.STUDENT
-            target_profile.requested_organization = org
-            target_profile.requested_organization_name = org.name
-            target_profile.requested_organization_message = ""
-            target_profile.student_university_name = org.name
-            target_profile.student_school_identifier = (
-                org.organization_identifier or org.license_identifier or ""
-                if org.org_type == OrganizationType.SCHOOL
-                else ""
-            )
-            target_profile.save(
-                update_fields=[
-                    "organization",
-                    "organization_type",
-                    "role",
-                    "requested_organization",
-                    "requested_organization_name",
-                    "requested_organization_message",
-                    "student_university_name",
-                    "student_school_identifier",
-                    "updated_at",
-                ]
-            )
-
-            _set_student_org_request_status(
-                request_obj=target_request,
-                status=StudentOrganizationRequestStatus.APPROVED,
-                note="Təşkilat tərəfindən qəbul edildi.",
-                responded_by=request.user,
-            )
-            now = timezone.now()
-            _pending_student_request_queryset(
-                user=target_user,
-                organization=org,
-                statuses=[StudentOrganizationRequestStatus.PENDING],
-            ).exclude(id=target_request.id).update(
-                status=StudentOrganizationRequestStatus.AUTO_CLOSED,
-                resolution_note="Eyni təşkilat üzrə əvvəlki müraciət avtomatik bağlandı.",
-                responded_by=request.user,
-                responded_at=now,
-                updated_at=now,
-            )
-            _close_other_pending_student_requests(
-                user=target_user,
-                accepted_organization=org,
-                responded_by=request.user,
-            )
-
-        create_audit_log(
-            user=request.user,
-            organization=org,
-            action="update",
-            resource_type="membership",
-            resource_id=target_membership.id,
-            resource_repr=str(target_membership),
-            old_values={"role": old_role} if old_role else None,
-            new_values={
-                "role": student_role.name,
-                "attached_user": target_user.username,
-                "action": "approve_requested_student",
-            },
-            request=request,
-        )
-
-        return True, ""
-
-    def _reject_requested_profile(target_profile):
-        target_request = _load_pending_request_for_user(
-            target_profile.user,
-            include_auto_closed=True,
-        )
-        if target_request is None:
-            requested_org = target_profile.requested_organization
-            requested_name = _normalized_org_name(target_profile.requested_organization_name)
-            is_requested_for_org = (requested_org is not None and requested_org == org) or (
-                requested_org is None and requested_name and requested_name == _normalized_org_name(org.name)
-            )
-            if not is_requested_for_org:
-                return False, "İstifadəçi bu təşkilata müraciət etməyib."
-
-            target_profile.requested_organization = None
-            target_profile.requested_organization_name = ""
-            target_profile.requested_organization_message = ""
-            target_profile.save(
-                update_fields=[
-                    "requested_organization",
-                    "requested_organization_name",
-                    "requested_organization_message",
-                    "updated_at",
-                ]
-            )
-            return True, ""
-
-        _set_student_org_request_status(
-            request_obj=target_request,
-            status=StudentOrganizationRequestStatus.REJECTED,
-            note="Müraciət təşkilat tərəfindən silindi.",
-            responded_by=request.user,
-        )
-        _sync_profile_pending_request_snapshot(target_profile)
-        return True, ""
-
-    def _invite_user_for_role(target_user, role_type):
-        target_profile, _ = UserProfile.objects.get_or_create(user=target_user)
-        target_profile_role = _profile_role_for_membership_request_type(role_type)
-        target_role_label = _membership_request_role_label(role_type).lower()
-        membership_role = _resolve_membership_role(org, target_profile_role)
-
-        if membership_role is None:
-            return False, "Bu təşkilat üçün uyğun rol tapılmadı."
-
-        if target_profile.organization and target_profile.organization != org:
-            return False, "İstifadəçi başqa təşkilata bağlıdır."
-        if target_profile.organization == org:
-            return False, "İstifadəçi artıq bu təşkilatdadır."
-
-        existing_invite = Membership.objects.filter(
-            user=target_user,
-            organization=org,
-            is_active=False,
-            title=STUDENT_PENDING_INVITE_TITLE,
-        ).first()
-        if existing_invite:
-            return False, "Bu istifadəçi üçün artıq dəvət göndərilib."
-
-        with transaction.atomic():
-            invite_membership, _ = Membership.objects.update_or_create(
-                user=target_user,
-                organization=org,
-                role=membership_role,
-                scope_unit=None,
-                defaults={
-                    "assigned_by": request.user,
-                    "is_primary": False,
-                    "is_active": False,
-                    "title": STUDENT_PENDING_INVITE_TITLE,
-                },
-            )
-
-            target_profile.requested_organization = org
-            target_profile.requested_organization_name = org.name
-            target_profile.requested_organization_message = ""
-            target_profile.save(
-                update_fields=[
-                    "requested_organization",
-                    "requested_organization_name",
-                    "requested_organization_message",
-                    "updated_at",
-                ]
-            )
-
-            now = timezone.now()
-            _pending_student_request_queryset(
-                user=target_user,
-                organization=org,
-                statuses=[StudentOrganizationRequestStatus.PENDING],
-            ).filter(role_type=role_type).update(
-                status=StudentOrganizationRequestStatus.AUTO_CLOSED,
-                resolution_note="Təşkilat dəvəti göndərildiyi üçün müraciət bağlandı.",
-                responded_by=request.user,
-                responded_at=now,
-                updated_at=now,
-            )
-
-        create_audit_log(
-            user=request.user,
-            organization=org,
-            action="create",
-            resource_type="membership_invite",
-            resource_id=invite_membership.id,
-            resource_repr=f"{target_user.username} pending invite",
-            old_values=None,
-            new_values={
-                "action": f"invite_{target_role_label}",
-                "invited_user": target_user.username,
-                "role": membership_role.name,
-            },
-            request=request,
-        )
-        return True, ""
-
-    def _invite_student_user(target_user):
-        return _invite_user_for_role(target_user, MembershipRequestRoleType.STUDENT)
-
-    def _revoke_sent_invite_for_user(target_user, role_type=None):
-        target_profile, _ = UserProfile.objects.get_or_create(user=target_user)
-        invite_queryset = Membership.objects.filter(
-            user=target_user,
-            organization=org,
-            is_active=False,
-            title=STUDENT_PENDING_INVITE_TITLE,
-        ).select_related("role")
-        if role_type is not None:
-            target_profile_role = _profile_role_for_membership_request_type(role_type)
-            invite_queryset = invite_queryset.filter(role=_resolve_membership_role(org, target_profile_role))
-        invite_membership = invite_queryset.first()
-        if invite_membership is None:
-            return False, "Geri çəkiləcək aktiv dəvət tapılmadı."
-
-        invite_id = str(invite_membership.id)
-        mapped_role_type = role_type or _membership_request_role_type_for_profile_role(
-            _map_org_role_to_profile_role(invite_membership.role)
-        )
-        with transaction.atomic():
-            invite_membership.delete()
-            now = timezone.now()
-            _pending_student_request_queryset(
-                user=target_user,
-                organization=org,
-                statuses=[StudentOrganizationRequestStatus.PENDING],
-            ).filter(role_type=mapped_role_type).update(
-                status=StudentOrganizationRequestStatus.CANCELLED,
-                resolution_note="Təşkilat dəvəti geri çəkildiyi üçün müraciət ləğv edildi.",
-                responded_by=request.user,
-                responded_at=now,
-                updated_at=now,
-            )
-            _sync_profile_pending_request_snapshot(target_profile)
-
-        create_audit_log(
-            user=request.user,
-            organization=org,
-            action="delete",
-            resource_type="membership_invite",
-            resource_id=invite_id,
-            resource_repr=f"{target_user.username} invite revoked",
-            old_values={"status": "pending"},
-            new_values={"status": "revoked_by_org"},
-            request=request,
-        )
-        return True, ""
-
-    def _remove_org_member(target_user, *, remove_reason=""):
-        removable_profile_roles = {
-            ProfileRole.STUDENT,
-            ProfileRole.LEAD_STUDENT,
-            ProfileRole.TEACHER,
-            ProfileRole.ASSISTANT_TEACHER,
-            ProfileRole.MEMBER,
-            ProfileRole.HR,
-        }
-        target_profile, _ = UserProfile.objects.get_or_create(user=target_user)
-        active_memberships = list(
-            Membership.objects.filter(user=target_user, organization=org, is_active=True).select_related("role")
-        )
-        if not active_memberships and target_profile.organization != org:
-            return False, "İstifadəçi bu təşkilata bağlı deyil."
-
-        effective_profile_role = None
-        if active_memberships:
-            top_membership = max(active_memberships, key=lambda membership: getattr(membership.role, "level", 0))
-            effective_profile_role = _map_org_role_to_profile_role(top_membership.role)
-        elif target_profile.role in removable_profile_roles:
-            effective_profile_role = target_profile.role
-
-        if effective_profile_role not in removable_profile_roles:
-            return False, "Yalnız tələbə, müəllim və staff istifadəçilər bu bölmədən uzaqlaşdırıla bilər."
-
-        if getattr(org, "owner_id", None) == target_user.id:
-            return False, "Təşkilat sahibi bu bölmədən uzaqlaşdırıla bilməz."
-
-        highest_target_level = max([membership.role.level for membership in active_memberships], default=0)
-        if not is_superadmin and highest_target_level >= user_level:
-            return False, "Yalnız öz səviyyənizdən aşağı istifadəçiləri idarə edə bilərsiniz."
-
-        with transaction.atomic():
-            if active_memberships:
-                membership_ids = [membership.id for membership in active_memberships]
-                Membership.objects.filter(id__in=membership_ids).update(
-                    is_active=False,
-                    is_primary=False,
-                )
-
-            fallback_membership = (
-                Membership.objects.filter(user=target_user, is_active=True)
-                .exclude(organization=org)
-                .select_related("organization", "role")
-                .order_by("-is_primary", "-role__level")
-                .first()
-            )
-            if fallback_membership:
-                target_profile.organization = fallback_membership.organization
-                target_profile.organization_type = fallback_membership.organization.org_type
-                target_profile.role = _map_org_role_to_profile_role(fallback_membership.role)
-            else:
-                target_profile.organization = None
-                target_profile.organization_type = OrganizationType.INDIVIDUAL
-                target_profile.role = effective_profile_role or target_profile.role
-
-            # Do not auto-create a new pending request after removal.
-            target_profile.requested_organization = None
-            target_profile.requested_organization_name = ""
-            target_profile.requested_organization_message = ""
-            target_profile.student_university_name = ""
-            target_profile.student_school_identifier = ""
-            target_profile.save(
-                update_fields=[
-                    "organization",
-                    "organization_type",
-                    "role",
-                    "requested_organization",
-                    "requested_organization_name",
-                    "requested_organization_message",
-                    "student_university_name",
-                    "student_school_identifier",
-                    "updated_at",
-                ]
-            )
-
-        create_audit_log(
-            user=request.user,
-            organization=org,
-            action="update",
-            resource_type="membership",
-            resource_id=target_user.id,
-            resource_repr=f"{target_user.username} removed from {org.name}",
-            old_values={"organization": org.name},
-            new_values={"organization": "", "action": "remove_member"},
-            reason=remove_reason or None,
-            request=request,
-        )
-        notify_member_removed_from_organization(
-            removed_user=target_user,
-            organization=org,
-            removed_by=request.user,
-            reason=remove_reason,
-        )
-        return True, ""
-
     if request.method == "POST":
         action = (request.POST.get("action") or "").strip().lower()
         next_url = _resolve_next_url(request, reverse("accounts:student_organization_management"))
@@ -498,7 +67,13 @@ def student_organization_management(request):
         if action in {"approve_requested_student", "add_student"}:
             target_user_id = request.POST.get("user_id")
             target_profile = get_object_or_404(UserProfile.objects.select_related("user"), user_id=target_user_id)
-            is_ok, error_message = _approve_requested_profile(target_profile)
+            is_ok, error_message = _approve_requested_profile(
+                request, org,
+                is_superadmin=is_superadmin,
+                user_level=user_level,
+                student_role=student_role,
+                target_profile=target_profile,
+            )
             if not is_ok:
                 messages.error(request, error_message)
                 return redirect(next_url)
@@ -538,9 +113,17 @@ def student_organization_management(request):
             )
             for pending_profile in pending_profiles:
                 if bulk_reject_mode or is_single_reject:
-                    is_ok, _ = _reject_requested_profile(pending_profile)
+                    is_ok, _ = _reject_requested_profile(
+                        request, org, target_profile=pending_profile,
+                    )
                 else:
-                    is_ok, _ = _approve_requested_profile(pending_profile)
+                    is_ok, _ = _approve_requested_profile(
+                        request, org,
+                        is_superadmin=is_superadmin,
+                        user_level=user_level,
+                        student_role=student_role,
+                        target_profile=pending_profile,
+                    )
                 if is_ok:
                     processed_count += 1
                 else:
@@ -601,10 +184,9 @@ def student_organization_management(request):
             failed_usernames = []
             target_users = User.objects.filter(id__in=selected_user_ids, is_active=True).order_by("username")
             for target_user in target_users:
-                if invite_role_type == MembershipRequestRoleType.STUDENT:
-                    is_ok, _ = _invite_student_user(target_user)
-                else:
-                    is_ok, _ = _invite_user_for_role(target_user, invite_role_type)
+                is_ok, _ = _invite_user_for_role(
+                    request, org, target_user=target_user, role_type=invite_role_type,
+                )
                 if is_ok:
                     processed_count += 1
                 else:
@@ -659,7 +241,9 @@ def student_organization_management(request):
             failed_usernames = []
             target_users = User.objects.filter(id__in=selected_user_ids, is_active=True).order_by("username")
             for target_user in target_users:
-                is_ok, _ = _revoke_sent_invite_for_user(target_user, revoke_role_type)
+                is_ok, _ = _revoke_sent_invite_for_user(
+                    request, org, target_user=target_user, role_type=revoke_role_type,
+                )
                 if is_ok:
                     processed_count += 1
                 else:
@@ -681,7 +265,13 @@ def student_organization_management(request):
             target_user_id = request.POST.get("user_id")
             remove_reason = (request.POST.get("remove_reason") or "").strip()
             target_user = get_object_or_404(User, id=target_user_id, is_active=True)
-            is_ok, error_message = _remove_org_member(target_user, remove_reason=remove_reason)
+            is_ok, error_message = _remove_org_member(
+                request, org,
+                is_superadmin=is_superadmin,
+                user_level=user_level,
+                target_user=target_user,
+                remove_reason=remove_reason,
+            )
             if not is_ok:
                 messages.error(request, error_message)
                 return redirect(next_url)
