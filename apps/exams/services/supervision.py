@@ -614,14 +614,29 @@ def get_exam_live_monitor_data(exam, date_value=None):
     """
     from django.db.models import Count
 
+    exam_type = getattr(exam, "exam_type", "") or ""
+
     # ``answered_count`` is annotated so each student's progress is read in the
     # single attempts query instead of one COUNT per row (avoids N+1).
-    attempts_qs = (
-        ExamAttempt.objects.filter(exam=exam)
-        .select_related("user", "exam", "exam__supervision_config")
-        .annotate(answered_count=Count("answers", distinct=True))
-        .order_by("started_at")
-    )
+    # For coding exams, we count distinct coding submissions instead of answers
+    # since ExamAnswer records are pre-created but coding submissions track actual work.
+    if exam_type == "coding":
+        attempts_qs = (
+            ExamAttempt.objects.filter(exam=exam)
+            .select_related("user", "exam", "exam__supervision_config")
+            .annotate(
+                answered_count=Count("answers", distinct=True),
+                coding_answered_count=Count("coding_submissions__question", distinct=True),
+            )
+            .order_by("started_at")
+        )
+    else:
+        attempts_qs = (
+            ExamAttempt.objects.filter(exam=exam)
+            .select_related("user", "exam", "exam__supervision_config")
+            .annotate(answered_count=Count("answers", distinct=True))
+            .order_by("started_at")
+        )
     if date_value is not None:
         attempts_qs = attempts_qs.filter(started_at__date=date_value)
 
@@ -640,7 +655,9 @@ def get_exam_live_monitor_data(exam, date_value=None):
         if a.supervision_status in status_dist:
             status_dist[a.supervision_status] += 1
 
-        answered = a.answered_count
+        answered = getattr(a, "coding_answered_count", None) if exam_type == "coding" else a.answered_count
+        if answered is None:
+            answered = a.answered_count
         progress_pct = int(round((answered / total_questions) * 100)) if total_questions else 0
         if not a.is_finished:
             progress_sum += progress_pct
@@ -757,25 +774,71 @@ def get_attempt_live_snapshot(attempt):
     "look over the shoulder" without blocking the student. Scope MUST be enforced
     by the caller (exam already tenant/permission scoped).
     """
+    from apps.exams.models import CodingSubmission
+
+    exam_type = getattr(attempt.exam, "exam_type", "") or ""
     answers = attempt.answers.select_related("question").prefetch_related("selected_options").order_by("question_id")
 
     total_questions = get_exam_question_total(attempt.exam)
     answer_rows = []
+
+    # For coding exams, build a lookup of the latest submission per question
+    coding_submissions_map = {}
+    if exam_type == "coding":
+        coding_subs = (
+            CodingSubmission.objects.filter(attempt=attempt)
+            .prefetch_related("code_files")
+            .order_by("question__question_id", "-submitted_at")
+        )
+        for sub in coding_subs:
+            q_id = sub.question.question_id
+            if q_id not in coding_submissions_map:
+                coding_submissions_map[q_id] = sub
+
     for ans in answers:
         selected = [opt.text for opt in ans.selected_options.all()] if hasattr(ans, "selected_options") else []
         question_type = ""
         if ans.question:
             question_type = getattr(ans.question, "question_type", "") or ""
-        answer_rows.append(
-            {
-                "question_text": (ans.question.text or "")[:300] if ans.question else "",
-                "question_type": question_type,
-                "selected_options": selected,
-                "text_answer": (ans.text_answer or "")[:1000],
-                "has_paint": bool(getattr(ans, "has_paint", False)),
-                "updated_at": ans.updated_at.isoformat() if ans.updated_at else None,
+
+        row = {
+            "question_text": (ans.question.text or "")[:300] if ans.question else "",
+            "question_type": question_type,
+            "selected_options": selected,
+            "text_answer": (ans.text_answer or "")[:1000],
+            "has_paint": bool(getattr(ans, "has_paint", False)),
+            "updated_at": ans.updated_at.isoformat() if ans.updated_at else None,
+        }
+
+        # Enrich with coding submission data for coding exams
+        if exam_type == "coding" and ans.question_id in coding_submissions_map:
+            sub = coding_submissions_map[ans.question_id]
+            coding_files = []
+            for cf in sub.code_files.all():
+                coding_files.append({
+                    "name": cf.name,
+                    "language": cf.language or sub.selected_language,
+                    "is_main": cf.is_main,
+                    "content": cf.content[:2000] if cf.content else "",
+                })
+            row["coding_submission"] = {
+                "execution_status": sub.execution_status,
+                "selected_language": sub.selected_language,
+                "output": (sub.output or "")[:500],
+                "error_message": (sub.error_message or "")[:500],
+                "is_final": sub.is_final,
+                "updated_at": sub.updated_at.isoformat() if sub.updated_at else None,
+                "files": coding_files,
             }
-        )
+            row["updated_at"] = sub.updated_at.isoformat() if sub.updated_at else row["updated_at"]
+
+        answer_rows.append(row)
+
+    # For coding exams, count answered based on submissions with actual content
+    if exam_type == "coding":
+        answered_count = len(coding_submissions_map)
+    else:
+        answered_count = len(answer_rows)
 
     incidents = SupervisionIncident.objects.filter(attempt=attempt).order_by("-timestamp")[:50]
     incident_rows = [
@@ -805,7 +868,7 @@ def get_attempt_live_snapshot(attempt):
         "student_username": attempt.user.username,
         "supervision_status": attempt.supervision_status,
         "violation_count": attempt.supervision_violation_count,
-        "answered": len(answer_rows),
+        "answered": answered_count,
         "total_questions": total_questions,
         "correct_count": attempt.correct_count,
         "wrong_count": attempt.wrong_count,
@@ -815,7 +878,7 @@ def get_attempt_live_snapshot(attempt):
         "is_finished": attempt.is_finished,
         "status": attempt.status,
         "exam_title": attempt.exam.title,
-        "exam_type": getattr(attempt.exam, "exam_type", "") or "",
+        "exam_type": exam_type,
         "started_at": attempt.started_at.isoformat() if attempt.started_at else None,
         "finished_at": attempt.finished_at.isoformat() if attempt.finished_at else None,
         "answers": answer_rows,

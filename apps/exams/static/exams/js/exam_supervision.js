@@ -63,6 +63,11 @@
             // Connect WebSocket for real-time teacher action notifications
             this._connectWebSocket();
 
+            // Periodic heartbeat as WebSocket fallback — checks supervision
+            // status every 10 seconds to detect teacher-initiated locks even
+            // when the WebSocket channel is unavailable (e.g. no Redis).
+            this._startHeartbeat();
+
             // If attempt is already locked/removed, show locked overlay immediately
             if (this._initialStatus === "locked" || this._initialStatus === "removed") {
                 this._acknowledged = true;

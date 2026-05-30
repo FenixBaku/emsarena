@@ -317,21 +317,63 @@
         var answersHtml = (d.answers && d.answers.length) ? d.answers.map(function (a, idx) {
             var ansBody = "";
             var typeLabel = "";
-            if (a.question_type === "multiple_choice" || a.question_type === "single_choice") {
+            if (a.coding_submission) {
+                // Coding / practical exam answer
+                typeLabel = '<span class="ans-type-badge type-coding"><i class="fas fa-code"></i> Kod</span>';
+                var sub = a.coding_submission;
+                var statusCls = sub.execution_status === "success" ? "color:#16a34a" : (sub.execution_status === "runtime_error" || sub.execution_status === "compile_error") ? "color:#dc3545" : "color:#6b7280";
+                var statusLabel = sub.execution_status === "success" ? "Uğurlu" : sub.execution_status === "runtime_error" ? "Runtime xəta" : sub.execution_status === "compile_error" ? "Compile xəta" : sub.execution_status === "draft" ? "Qaralama" : sub.execution_status || "—";
+                ansBody = '<div class="coding-snapshot">';
+                ansBody += '<div class="coding-status" style="margin-bottom:0.5rem;"><i class="fas fa-terminal" style="' + statusCls + '"></i> <span style="' + statusCls + ';font-weight:600;">' + esc(statusLabel) + '</span></div>';
+                if (sub.files && sub.files.length) {
+                    ansBody += '<div class="coding-files-list">';
+                    sub.files.forEach(function (f) {
+                        var mainBadge = f.is_main ? ' <span class="file-main-badge">Əsas fayl</span>' : '';
+                        ansBody += '<div class="coding-file-item">' +
+                            '<div class="coding-file-header"><i class="far fa-file-code"></i> <strong>' + esc(f.name) + '</strong>' + mainBadge + '</div>' +
+                            '<pre class="coding-file-content">' + esc(f.content || "") + '</pre>' +
+                            '</div>';
+                    });
+                    ansBody += '</div>';
+                }
+                if (sub.output) {
+                    ansBody += '<div class="coding-output"><div class="coding-output-label"><i class="fas fa-chevron-right"></i> Output:</div><pre>' + esc(sub.output) + '</pre></div>';
+                }
+                if (sub.error_message) {
+                    ansBody += '<div class="coding-error"><div class="coding-output-label"><i class="fas fa-exclamation-triangle"></i> Xəta:</div><pre>' + esc(sub.error_message) + '</pre></div>';
+                }
+                ansBody += '</div>';
+            } else if (a.question_type === "multiple_choice" || a.question_type === "single_choice") {
                 typeLabel = '<span class="ans-type-badge type-test">Test</span>';
+                if (a.selected_options && a.selected_options.length) {
+                    ansBody = '<div class="ans-options">' + a.selected_options.map(function (o) { return '<div class="ans-option-item"><i class="fas fa-check-circle" style="color:#16a34a;font-size:0.75rem;"></i> ' + esc(o) + '</div>'; }).join("") + '</div>';
+                } else {
+                    ansBody = '<span class="ans-empty">' + esc(t("no_answers_yet", "Hələ cavab yoxdur")) + '</span>';
+                }
             } else if (a.question_type === "open_ended" || a.question_type === "short_answer") {
                 typeLabel = '<span class="ans-type-badge type-written">Yazılı</span>';
+                if (a.text_answer) {
+                    ansBody = '<div class="ans-text-block">' + esc(a.text_answer) + '</div>';
+                } else {
+                    ansBody = '<span class="ans-empty">' + esc(t("no_answers_yet", "Hələ cavab yoxdur")) + '</span>';
+                }
             } else if (a.question_type === "paint" || a.has_paint) {
                 typeLabel = '<span class="ans-type-badge type-paint">Çəkim</span>';
-            }
-            if (a.selected_options && a.selected_options.length) {
-                ansBody = '<div class="ans-options">' + a.selected_options.map(function (o) { return '<div class="ans-option-item"><i class="fas fa-check-circle" style="color:#16a34a;font-size:0.75rem;"></i> ' + esc(o) + '</div>'; }).join("") + '</div>';
-            } else if (a.text_answer) {
-                ansBody = '<div class="ans-text-block">' + esc(a.text_answer) + '</div>';
-            } else if (a.has_paint) {
-                ansBody = '<span class="pill"><i class="fas fa-paint-brush"></i> Çəkim cavabı</span>';
+                if (a.has_paint) {
+                    ansBody = '<span class="pill"><i class="fas fa-paint-brush"></i> Çəkim cavabı</span>';
+                } else {
+                    ansBody = '<span class="ans-empty">' + esc(t("no_answers_yet", "Hələ cavab yoxdur")) + '</span>';
+                }
             } else {
-                ansBody = '<span class="ans-empty">' + esc(t("no_answers_yet", "Hələ cavab yoxdur")) + '</span>';
+                if (a.selected_options && a.selected_options.length) {
+                    ansBody = '<div class="ans-options">' + a.selected_options.map(function (o) { return '<div class="ans-option-item"><i class="fas fa-check-circle" style="color:#16a34a;font-size:0.75rem;"></i> ' + esc(o) + '</div>'; }).join("") + '</div>';
+                } else if (a.text_answer) {
+                    ansBody = '<div class="ans-text-block">' + esc(a.text_answer) + '</div>';
+                } else if (a.has_paint) {
+                    ansBody = '<span class="pill"><i class="fas fa-paint-brush"></i> Çəkim cavabı</span>';
+                } else {
+                    ansBody = '<span class="ans-empty">' + esc(t("no_answers_yet", "Hələ cavab yoxdur")) + '</span>';
+                }
             }
             return '<div class="ans-item"><div class="ans-q"><span class="ans-num">' + (idx + 1) + '.</span> ' + esc(a.question_text || "Sual") + typeLabel + '</div><div class="ans-a">' + ansBody + '</div></div>';
         }).join("") : '<div class="side-empty">' + esc(t("no_answers_yet", "Hələ heç bir suala cavab verilməyib.")) + '</div>';
