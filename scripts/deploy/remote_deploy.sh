@@ -165,6 +165,23 @@ docker_deploy() {
     attempt=$((attempt + 1))
   done
 
+  # Restart nginx so it re-resolves Docker DNS for the (potentially new) app
+  # container IP.  Nginx caches upstream DNS at startup; if only the app
+  # container was recreated (new IP) while nginx kept running, nginx would
+  # still point at the old IP → "Connection refused".
+  echo "Restarting nginx to refresh upstream DNS resolution…"
+  docker compose -f "$COMPOSE_FILE" restart nginx
+
+  # Wait for nginx to be ready before running HTTP health checks.
+  local nginx_attempts=0
+  while [ "$nginx_attempts" -lt 12 ]; do
+    if docker compose -f "$COMPOSE_FILE" exec -T nginx nginx -t >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+    nginx_attempts=$((nginx_attempts + 1))
+  done
+
   wait_for_http "${APP_BASE_URL}${PING_PATH}" "200" "/tmp/emsarena-ping.json" || {
     docker compose -f "$COMPOSE_FILE" ps >&2 || true
     docker compose -f "$COMPOSE_FILE" logs --tail=200 app nginx >&2 || true
