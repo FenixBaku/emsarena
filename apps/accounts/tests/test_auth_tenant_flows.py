@@ -1135,7 +1135,7 @@ class RoleAndPermissionTenantIsolationTest(TestCase):
         self.assertContains(response, "Təşkilata əlavə et")
         self.assertContains(response, "js-role-assignment-action-confirm")
         self.assertContains(response, "roleAssignmentActionConfirmModal")
-        self.assertContains(response, "Dəyişəcək rol")
+        self.assertContains(response, "Yeni rol:")
         self.assertContains(response, "Təşkilat")
 
     def test_org_admin_can_bulk_approve_pending_students(self):

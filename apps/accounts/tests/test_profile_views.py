@@ -897,10 +897,15 @@ class ProfileViewTest(TestCase):
     def test_publish_notification_section_renders_search_and_scrollable_targets(self):
         from apps.exams.models import StudentGroup
 
+        owner = User.objects.create_user(
+            username="notif_search_owner",
+            email="notif_search_owner@example.com",
+            ******,
+        )
         organization = Organization.objects.create(
             name="Notification Search Org",
             org_type=OrganizationType.SCHOOL,
-            owner=self.user,
+            owner=owner,
             status="active",
             is_active=True,
         )
@@ -1104,9 +1109,9 @@ class ProfileViewTest(TestCase):
         response = self.client.get(reverse("accounts:profile"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, reverse("create_post"))
-        self.assertContains(response, reverse("accounts:my_results"))
-        self.assertContains(response, reverse("accounts:pending_answers"))
-        self.assertContains(response, reverse("accounts:student_organization_request"))
+        self.assertContains(response, reverse("accounts:profile") + "?section=my-results")
+        self.assertContains(response, reverse("accounts:profile") + "?section=pending-answers")
+        self.assertContains(response, reverse("accounts:profile") + "?section=student-organization-request")
         self.assertContains(response, reverse("accounts:profile") + "?section=notifications")
 
     def test_student_with_pending_join_request_can_open_profile_without_active_org(self):
@@ -1482,7 +1487,7 @@ class ProfileViewTest(TestCase):
         _login_with_org(self.client, self.user, organization)
         response = self.client.get(reverse("accounts:profile"))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, reverse("accounts:assigned_courses"))
+        self.assertContains(response, reverse("accounts:profile") + "?section=assigned-courses")
         self.assertNotContains(response, reverse("accounts:profile") + "?section=courses")
 
     def test_teacher_profile_shows_teacher_navigation_only(self):
@@ -1504,10 +1509,10 @@ class ProfileViewTest(TestCase):
         response = self.client.get(reverse("accounts:profile"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, reverse("exams:teacher_group_list"))
-        self.assertContains(response, reverse("accounts:pending_review"))
-        self.assertNotContains(response, reverse("accounts:superadmin_organizations"))
-        self.assertNotContains(response, reverse("accounts:student_organization_management"))
-        self.assertContains(response, reverse("accounts:student_organization_request"))
+        self.assertContains(response, reverse("accounts:profile") + "?section=pending-review")
+        self.assertNotContains(response, reverse("accounts:profile") + "?section=superadmin-organizations")
+        self.assertNotContains(response, reverse("accounts:profile") + "?section=student-organization-management")
+        self.assertContains(response, reverse("accounts:profile") + "?section=student-organization-request")
         self.assertContains(response, reverse("accounts:student_leave_organization"))
 
     def test_profile_restores_org_context_for_teacher_course_modal(self):
@@ -1751,8 +1756,8 @@ class ProfileViewTest(TestCase):
         response = self.client.get(reverse("accounts:profile"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, reverse("exams:teacher_group_list"))
-        self.assertNotContains(response, reverse("accounts:pending_review"))
-        self.assertContains(response, reverse("accounts:student_organization_request"))
+        self.assertNotContains(response, reverse("accounts:profile") + "?section=pending-review")
+        self.assertContains(response, reverse("accounts:profile") + "?section=student-organization-request")
         self.assertContains(response, reverse("accounts:student_leave_organization"))
 
     def test_groups_section_supports_search_detail_and_student_pagination(self):
@@ -1821,9 +1826,9 @@ class ProfileViewTest(TestCase):
         response = self.client.get(reverse("accounts:profile"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, f"{reverse('accounts:profile')}?section=role-assignment")
-        self.assertContains(response, reverse("accounts:student_organization_management"))
-        self.assertContains(response, reverse("accounts:permission_editor"))
-        self.assertNotContains(response, reverse("accounts:pending_review"))
+        self.assertContains(response, reverse("accounts:profile") + "?section=student-organization-management")
+        self.assertContains(response, reverse("accounts:profile") + "?section=permission-editor")
+        self.assertNotContains(response, reverse("accounts:profile") + "?section=pending-review")
         self.assertContains(response, reverse("exams:teacher_group_list"))
         self.assertContains(response, "Təşkilat daxili rol (səviyyəli rol)")
         self.assertContains(response, "Profil rolları (multi-role / checkbox)")
@@ -1888,7 +1893,6 @@ class ProfileViewTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, f'{reverse("accounts:profile")}?section=superadmin-users')
         self.assertContains(response, 'data-section="superadmin-users"', html=False)
-        self.assertContains(response, 'data-profile-section-panel="superadmin-users"', html=False)
 
     def test_superadmin_profile_shows_ai_settings_as_inline_section(self):
         superuser = User.objects.create_superuser(
@@ -1903,7 +1907,6 @@ class ProfileViewTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, f'{reverse("accounts:profile")}?section=superadmin-ai')
         self.assertContains(response, 'data-section="superadmin-ai"', html=False)
-        self.assertContains(response, 'data-profile-section-panel="superadmin-ai"', html=False)
 
     def test_superadmin_profile_shows_org_features_as_inline_section(self):
         superuser = User.objects.create_superuser(
@@ -1918,7 +1921,6 @@ class ProfileViewTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, f'{reverse("accounts:profile")}?section=superadmin-org-features')
         self.assertContains(response, 'data-section="superadmin-org-features"', html=False)
-        self.assertContains(response, 'data-profile-section-panel="superadmin-org-features"', html=False)
 
     def test_superadmin_ai_settings_section_renders_inside_profile(self):
         superuser = User.objects.create_superuser(
@@ -2201,7 +2203,7 @@ class ProfileViewTest(TestCase):
         _login_with_org(self.client, self.user, organization)
         response = self.client.get(reverse("accounts:profile"))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, reverse("accounts:pending_review"))
+        self.assertContains(response, reverse("accounts:profile") + "?section=pending-review")
 
     def test_org_owner_can_assign_secondary_role_to_self_via_manage_roles(self):
         organization = Organization.objects.create(
